@@ -1,27 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { User, onAuthStateChanged, signOut } from 'firebase/auth';
-import { get, ref } from 'firebase/database';
-import { Megaphone, RefreshCw, WifiOff, Wrench } from 'lucide-react';
-import { auth, database } from './lib/firebase';
-import {
-  AgeGroupFilter,
-  AppGlobalConfig,
-  AppScreenType,
-  AppSearchFilters,
-  AppSettings,
-  CampaignStatusFilter,
-  M3ThemePreferences,
-  SavedAppState,
-  SearchFieldMode,
-  Voter,
-  VoterAnnotation,
-} from './types';
-import { isMigrated, prepareVoter } from './lib/bengaliUtils';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
+import { auth } from './lib/firebase';
+import { Voter, AppGlobalConfig, AppSearchFilters, AppSettings, SavedAppState } from './types';
+import { prepareVoter } from './lib/bengaliUtils';
 import { LoginScreen } from './components/LoginScreen';
 import { LoadingScreen } from './components/LoadingScreen';
 import { HomeScreen } from './components/HomeScreen';
 import { SearchScreen } from './components/SearchScreen';
-import { SavedVotersScreen } from './components/SavedVotersScreen';
 import { AnalyticsScreen } from './components/AnalyticsScreen';
 import { NavigationDock } from './components/NavigationDock';
 import { LogoutModal } from './components/LogoutModal';
@@ -31,110 +16,68 @@ import { InstallPwaBanner } from './components/InstallPwaBanner';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { VoterSlipModal } from './components/VoterSlipModal';
 import { AdminPanelModal } from './components/AdminPanelModal';
-import { ThemeSettingsSheet } from './components/ThemeSettingsSheet';
-import { VoterDetailSheet, VoterDetailTab } from './components/VoterDetailSheet';
-import { VillageMenuOption } from './components/VillageDropdownMenu';
 import {
   DEFAULT_APP_CONFIG,
-  clientEndSession,
-  clientHeartbeat,
   clientRegisterSession,
+  clientHeartbeat,
+  clientEndSession,
   loadStoredAdminEmails,
   loadStoredAppConfig,
 } from './lib/clientAdminStore';
 import {
-  cloudEndSession,
-  cloudHeartbeat,
   cloudRegisterSession,
-  computeEffectiveUserAccess,
+  cloudHeartbeat,
+  cloudEndSession,
   getCloudAdminEmails,
   listenForSessionTermination,
-  pushBatchSharedVoterAnnotations,
   subscribeAppGlobalConfig,
-  subscribeSharedVoterAnnotations,
 } from './lib/cloudStore';
 import { isEmailAdmin } from './lib/adminUtils';
-import { hasValidVillagesData } from './lib/offlineVoterCache';
 import {
-  applyThemeToDocument,
-  loadThemePreferences,
-  saveThemePreferences,
-} from './lib/themeStore';
+  hasValidVillagesData,
+  isDeviceOffline,
+  loadVillagesFromOfflineCache,
+  saveVillagesToOfflineCache,
+} from './lib/offlineVoterCache';
 import {
-  computeTrackerSummary,
-  loadVoterAnnotations,
-  setTrackerCurrentUserEmail,
-  syncCloudVoterAnnotationsToLocal,
-} from './lib/voterTrackerStore';
-import { getSlipQueue } from './lib/voterSlipUtils';
-import { safeLocalGet, safeLocalRemove, safeLocalSet } from './lib/safeStorage';
-
-const EMPTY_FILTERS: AppSearchFilters = {
-  searchField: 'name',
-  query: '',
-  omni: '',
-  serial: '',
-  name: '',
-  father: '',
-  mother: '',
-  dob: '',
-  voterId: '',
-  address: '',
-  profession: '',
-  gender: '',
-  ageGroup: '',
-  campaignFilter: '',
-  sortBy: 'serial_asc',
-};
+  clearLoginTimestamp,
+  getLoginExpiryStatus,
+  recordSuccessfulLoginTimestamp,
+} from './lib/sessionExpiryUtils';
 
 export const App: React.FC = () => {
   const initialDevEmail =
     typeof window !== 'undefined'
       ? new URLSearchParams(window.location.search).get('dev_user') ||
-        safeLocalGet('voter_dev_test_email')
+        localStorage.getItem('voter_dev_test_email')
       : null;
 
   const [currentUser, setCurrentUser] = useState<User | null>(
     initialDevEmail ? ({ email: initialDevEmail } as any) : null
   );
   const [isAuthChecking, setIsAuthChecking] = useState(!initialDevEmail);
-  const [authStatusText, setAuthStatusText] = useState('ইন্টারনেট ও অ্যাকাউন্ট যাচাই করা হচ্ছে...');
-
-  // Online-only verification state (Persistent login — never logs out due to offline or 24h timer!)
-  const [isOnline, setIsOnline] = useState<boolean>(() =>
-    typeof navigator !== 'undefined' ? navigator.onLine : true
-  );
-  const [isCheckingConnection, setIsCheckingConnection] = useState<boolean>(false);
-
+  const [authStatusText, setAuthStatusText] = useState('নিরাপত্তা যাচাই করা হচ্ছে...');
   const [villagesData, setVillagesData] = useState<Record<string, Voter[]>>({});
-  const [activeScreen, setActiveScreen] = useState<AppScreenType>('home');
+  const [activeScreen, setActiveScreen] = useState<'home' | 'search' | 'analytics'>('home');
   const [activeVillageKey, setActiveVillageKey] = useState<string>('');
   const [searchTitle, setSearchTitle] = useState<string>('');
+  const [currentVoters, setCurrentVoters] = useState<Voter[]>([]);
   const [analyticsVillage, setAnalyticsVillage] = useState<string>('all');
 
-  // Material Design 3 Theme State
-  const [themePrefs, setThemePrefs] = useState<M3ThemePreferences>(() =>
-    loadThemePreferences()
-  );
-  const [isThemeSheetOpen, setIsThemeSheetOpen] = useState(false);
-
-  // Campaign Annotations & Slip Queue State
-  const [annotationsMap, setAnnotationsMap] = useState<Record<string, VoterAnnotation>>(() =>
-    loadVoterAnnotations()
-  );
-  const [slipQueue, setSlipQueue] = useState<Voter[]>(() => getSlipQueue());
-
-  // Voter Detail Sheet State
-  const [detailVoter, setDetailVoter] = useState<Voter | null>(null);
-  const [detailTab, setDetailTab] = useState<VoterDetailTab>('info');
-
   // State saved across reloads
-  const [savedSearch, setSavedSearch] = useState<AppSearchFilters>({ ...EMPTY_FILTERS });
+  const [savedSearch, setSavedSearch] = useState<AppSearchFilters>({
+    serial: '',
+    name: '',
+    father: '',
+    mother: '',
+    dob: '',
+    profession: '',
+    gender: '',
+  });
   const [savedSettings, setSavedSettings] = useState<AppSettings>({
     fullList: false,
     stats: false,
     migrated: false,
-    viewMode: 'card',
   });
 
   // Modals & Notifications
@@ -149,12 +92,14 @@ export const App: React.FC = () => {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [loginAlert, setLoginAlert] = useState<{ text: string; isError: boolean } | null>(null);
 
+  const handleOpenSlipModal = (voter?: Voter | null) => {
+    setSlipModalVoter(voter || null);
+    setIsSlipModalOpen(true);
+  };
+
   const sessionIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const sessionListenerUnsubRef = useRef<(() => void) | null>(null);
   const toastTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const isDevUserActiveRef = useRef(Boolean(initialDevEmail));
-  const villagesDataRef = useRef(villagesData);
-  villagesDataRef.current = villagesData;
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -164,232 +109,50 @@ export const App: React.FC = () => {
     }, 3000);
   }, []);
 
-  // Verify live internet connectivity without signing out the user
-  const verifyOnlineConnection = useCallback(async () => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setIsOnline(false);
-      return false;
+  const perform24HourAutoLogout = useCallback(async (email?: string | null) => {
+    if (sessionListenerUnsubRef.current) {
+      sessionListenerUnsubRef.current();
+      sessionListenerUnsubRef.current = null;
     }
-    setIsCheckingConnection(true);
-    try {
-      const TIMED_OUT = Symbol('timeout');
-      const res = await Promise.race([
-        get(ref(database, '.info/connected')),
-        new Promise<typeof TIMED_OUT>((resolve) => setTimeout(() => resolve(TIMED_OUT), 3500)),
-      ]);
-      // Even if RTDB websocket is still handshaking, navigator.onLine is true
-      if (res !== TIMED_OUT || navigator.onLine) {
-        setIsOnline(true);
-        return true;
-      }
-      setIsOnline(navigator.onLine);
-      return navigator.onLine;
-    } catch {
-      const navOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
-      setIsOnline(navOnline);
-      return navOnline;
-    } finally {
-      setIsCheckingConnection(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    const handleOnline = () => {
-      setIsOnline(true);
-      verifyOnlineConnection();
-    };
-    const handleOffline = () => {
-      setIsOnline(false);
-    };
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, [verifyOnlineConnection]);
-
-  // Apply Material Design 3 theme to document & follow OS dark-mode changes when mode === 'system'
-  useEffect(() => {
-    applyThemeToDocument(themePrefs);
-    if (themePrefs.mode !== 'system' || typeof window === 'undefined' || !window.matchMedia) {
-      return;
-    }
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = () => applyThemeToDocument(themePrefs);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, [themePrefs]);
-
-  const handleUpdateThemePrefs = useCallback((next: M3ThemePreferences) => {
-    setThemePrefs(saveThemePreferences(next));
-  }, []);
-
-  const refreshAnnotations = useCallback(() => {
-    setAnnotationsMap(loadVoterAnnotations());
-  }, []);
-
-  const refreshSlipQueue = useCallback(() => {
-    setSlipQueue(getSlipQueue());
-  }, []);
-
-  useEffect(() => {
-    window.addEventListener('voter_tracker_updated', refreshAnnotations);
-    window.addEventListener('slip-queue-updated', refreshSlipQueue);
-    return () => {
-      window.removeEventListener('voter_tracker_updated', refreshAnnotations);
-      window.removeEventListener('slip-queue-updated', refreshSlipQueue);
-    };
-  }, [refreshAnnotations, refreshSlipQueue]);
-
-  const [sharedRulesNeeded, setSharedRulesNeeded] = useState(false);
-  const [sharedSyncSource, setSharedSyncSource] = useState<'firebase' | 'server' | 'local'>('local');
-  const hasMigratedLocalSharedRef = useRef(false);
-
-  // Sync active user email to tracker & subscribe to shared multi-account voter bookmarks/supporters/voted
-  useEffect(() => {
-    setTrackerCurrentUserEmail(currentUser?.email || null);
-    if (!currentUser?.email) {
-      hasMigratedLocalSharedRef.current = false;
-      setSharedRulesNeeded(false);
-      return;
+    if (sessionIntervalRef.current) {
+      clearInterval(sessionIntervalRef.current);
+      sessionIntervalRef.current = null;
     }
 
-    const unsubShared = subscribeSharedVoterAnnotations(
-      (cloudMap, source) => {
-        setSharedSyncSource(source);
-        if (!hasMigratedLocalSharedRef.current) {
-          hasMigratedLocalSharedRef.current = true;
-          const localMap = loadVoterAnnotations();
-          const localOnly: Record<string, VoterAnnotation> = {};
-          for (const [k, v] of Object.entries(localMap)) {
-            if (v && !cloudMap[k]) {
-              localOnly[k] = {
-                ...v,
-                updatedBy: v.updatedBy || currentUser.email || '',
-              };
-            }
-          }
-          if (Object.keys(localOnly).length > 0) {
-            const merged = { ...localOnly, ...cloudMap };
-            setAnnotationsMap(syncCloudVoterAnnotationsToLocal(merged));
-            pushBatchSharedVoterAnnotations(localOnly).catch(() => null);
-            return;
-          }
-        }
-        setAnnotationsMap(syncCloudVoterAnnotationsToLocal(cloudMap));
-      },
-      (needed) => setSharedRulesNeeded(needed)
-    );
+    const sessionId = localStorage.getItem('voter_device_session_id');
+    clearLoginTimestamp();
+    localStorage.removeItem('voter_device_session_id');
+    localStorage.removeItem('voterAppSavedState');
+    localStorage.removeItem('voter_dev_test_email');
+    isDevUserActiveRef.current = false;
 
-    return () => {
+    if (email && sessionId) {
       try {
-        unsubShared();
+        clientEndSession(sessionId, email, 'logout');
       } catch {}
-    };
-  }, [currentUser?.email]);
-
-  // Granular Admin Controls (Global + Per-Gmail Override): Effective Slip Print & Accessible Villages
-  const effectiveAccess = useMemo(
-    () =>
-      computeEffectiveUserAccess({
-        isAdmin,
-        appConfig,
-        userEmail: currentUser?.email,
-      }),
-    [isAdmin, appConfig, currentUser?.email]
-  );
-
-  const effectiveAllowSlipPrint = effectiveAccess.allowSlipPrint;
-  const disabledVillagesList = effectiveAccess.disabledVillages;
-
-  useEffect(() => {
-    if (!effectiveAllowSlipPrint && isSlipModalOpen) {
-      setIsSlipModalOpen(false);
-      showToast('ভোটার স্লিপ প্রিন্ট অপশনটি আপনার অ্যাকাউন্টের জন্য বন্ধ করা হয়েছে।');
-    }
-  }, [effectiveAllowSlipPrint, isSlipModalOpen, showToast]);
-
-  const accessibleVillagesData = useMemo(() => {
-    if (isAdmin || disabledVillagesList.length === 0) return villagesData;
-    const disabledSet = new Set(disabledVillagesList);
-    const filtered: Record<string, Voter[]> = {};
-    for (const [vName, list] of Object.entries(villagesData)) {
-      if (!disabledSet.has(vName)) {
-        filtered[vName] = list;
+      if (!isDeviceOffline()) {
+        cloudEndSession(sessionId, email, 'logout').catch(() => {});
       }
     }
-    return filtered;
-  }, [villagesData, isAdmin, disabledVillagesList]);
 
-  // If a non-admin user is currently viewing a village that gets locked in real time, return to Home
-  useEffect(() => {
-    if (
-      !isAdmin &&
-      activeScreen === 'search' &&
-      activeVillageKey &&
-      activeVillageKey !== 'all' &&
-      disabledVillagesList.includes(activeVillageKey)
-    ) {
-      setActiveScreen('home');
-      setActiveVillageKey('');
-      showToast(`"${activeVillageKey}" গ্রামের ভোটার তথ্য অ্যাডমিন কর্তৃক বন্ধ করা হয়েছে।`);
-    }
-  }, [isAdmin, activeScreen, activeVillageKey, disabledVillagesList, showToast]);
-
-  const currentVoters = useMemo(() => {
-    if (activeVillageKey === 'all') {
-      return Object.values(accessibleVillagesData).flat();
-    }
-    return accessibleVillagesData[activeVillageKey] || [];
-  }, [accessibleVillagesData, activeVillageKey]);
-
-  const villageMenuOptions: VillageMenuOption[] = useMemo(() => {
-    const names = Object.keys(accessibleVillagesData);
-    let totalActive = 0;
-    const items = names.map((vn) => {
-      const count = (accessibleVillagesData[vn] || []).filter((v) =>
-        v._isMigrated !== undefined ? !v._isMigrated : !isMigrated(v)
-      ).length;
-      totalActive += count;
-      return { key: vn, label: vn, count };
+    await signOut(auth).catch(() => {});
+    setIsLogoutOpen(false);
+    setIsAnotherDeviceOpen(false);
+    setCurrentUser(null);
+    setActiveScreen('home');
+    setLoginAlert({
+      text: '⏰ ২৪ ঘণ্টা পূর্ণ হয়েছে! নিরাপত্তার স্বার্থে আপনার অ্যাকাউন্ট স্বয়ংক্রিয়ভাবে লগআউট হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।',
+      isError: true,
     });
-    return [{ key: 'all', label: 'সকল গ্রাম (ইউনিয়ন)', count: totalActive }, ...items];
-  }, [accessibleVillagesData]);
+  }, []);
 
-  const allAccessibleVotersFlat = useMemo(
-    () => Object.values(accessibleVillagesData).flat(),
-    [accessibleVillagesData]
-  );
-
-  const trackerSummary = useMemo(
-    () => computeTrackerSummary(allAccessibleVotersFlat, annotationsMap),
-    [allAccessibleVotersFlat, annotationsMap]
-  );
-
-  const handleOpenSlipModal = (voter?: Voter | null) => {
-    if (!effectiveAllowSlipPrint) {
-      showToast('ভোটার স্লিপ প্রিন্ট অপশনটি বর্তমানে অ্যাডমিন কর্তৃক বন্ধ রয়েছে।');
-      return;
-    }
-    setSlipModalVoter(voter || null);
-    setIsSlipModalOpen(true);
-  };
-
-  const handleOpenVoterDetail = useCallback(
-    (voter: Voter, tab: VoterDetailTab = 'info') => {
-      setDetailVoter(voter);
-      setDetailTab(tab);
-    },
-    []
-  );
-
+  // Check URL params for logged_out
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const loggedOutParam = params.get('logged_out');
     if (loggedOutParam === 'another_device') {
       setLoginAlert({
-        text: 'আপনার অ্যাকাউন্টটি অন্য একটি মোবাইলে লগইন করা হয়েছে! এক সাথে কেবল একটি মোবাইলেই ব্যবহার করা যাবে, তাই এই ডিভাইসটি স্বয়ংক্রিয়ভাবে লগআউট করা হয়েছে।',
+        text: '⚠️ আপনার অ্যাকাউন্টটি অন্য একটি মোবাইলে লগইন করা হয়েছে! এক সাথে কেবল একটি মোবাইলেই ব্যবহার করা যাবে, তাই এই ডিভাইসটি স্বয়ংক্রিয়ভাবে লগআউট করা হয়েছে।',
         isError: true,
       });
       window.history.replaceState({}, document.title, window.location.pathname);
@@ -398,6 +161,7 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  // Verify Admin Permissions for currentUser (Cloud Database first + Local Store fallback)
   useEffect(() => {
     if (!currentUser?.email) {
       setIsAdmin(false);
@@ -407,37 +171,34 @@ export const App: React.FC = () => {
 
     getCloudAdminEmails()
       .then((admins) => {
-        setIsAdmin(isEmailAdmin(cleanEmail, admins));
+        const userIsAdmin = isEmailAdmin(cleanEmail, admins);
+        setIsAdmin(userIsAdmin);
       })
       .catch(() => {
         const storedAdmins = loadStoredAdminEmails();
-        setIsAdmin(isEmailAdmin(cleanEmail, storedAdmins));
+        const userIsAdmin = isEmailAdmin(cleanEmail, storedAdmins);
+        setIsAdmin(userIsAdmin);
       });
   }, [currentUser]);
 
+  // Real-time Global App Config listener (Announcement Banner, Maintenance Mode, Single-Device Policy)
   useEffect(() => {
+    const unsubCfg = subscribeAppGlobalConfig((cfg) => {
+      setAppConfig(cfg || DEFAULT_APP_CONFIG);
+    });
     const onLocalCfgUpdate = () => {
       setAppConfig(loadStoredAppConfig());
     };
     window.addEventListener('voter_app_config_changed', onLocalCfgUpdate);
-
-    if (!currentUser?.email) {
-      return () => {
-        window.removeEventListener('voter_app_config_changed', onLocalCfgUpdate);
-      };
-    }
-
-    const unsubCfg = subscribeAppGlobalConfig((cfg) => {
-      setAppConfig(cfg || DEFAULT_APP_CONFIG);
-    });
     return () => {
       try {
         unsubCfg();
       } catch {}
       window.removeEventListener('voter_app_config_changed', onLocalCfgUpdate);
     };
-  }, [currentUser?.email]);
+  }, []);
 
+  // Helper to resolve static asset path relative to current app URL
   const getStaticUrl = useCallback((path: string) => {
     const clean = path.replace(/^\.?\//, '');
     try {
@@ -447,12 +208,13 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  // Fetch village data (online API/static, APK bundled static assets, or offline IndexedDB cache)
   const loadVillages = useCallback(async () => {
     const isAndroidLocalAssets =
       typeof window !== 'undefined' &&
       window.location.hostname === 'appassets.androidplatform.net';
 
-    if (!isAndroidLocalAssets && navigator.onLine) {
+    if (!isAndroidLocalAssets && !isDeviceOffline()) {
       try {
         const res = await fetch('/api/villages-data');
         const contentType = res.headers.get('content-type') || '';
@@ -465,15 +227,17 @@ export const App: React.FC = () => {
             }
             if (hasValidVillagesData(prepared)) {
               setVillagesData(prepared);
+              saveVillagesToOfflineCache(prepared).catch(() => false);
               return prepared;
             }
           }
         }
       } catch (e) {
-        console.warn('API villages fetch fallback to bundled villages:', e);
+        console.warn('API villages fetch fallback to static:', e);
       }
     }
 
+    // Static fallback using relative paths (bundles locally inside Android APK & Service Worker cache)
     const fallbackData: Record<string, Voter[]> = {};
     let villageFolders = [
       'pathamara',
@@ -496,7 +260,7 @@ export const App: React.FC = () => {
           villageFolders = folders;
         }
       }
-    } catch {}
+    } catch (e) {}
 
     for (const folder of villageFolders) {
       try {
@@ -511,7 +275,7 @@ export const App: React.FC = () => {
             const info = await infoRes.json();
             if (info?.name) vName = info.name;
           }
-        } catch {}
+        } catch (e) {}
 
         const list: Voter[] = [];
         try {
@@ -520,12 +284,10 @@ export const App: React.FC = () => {
           if (mRes.ok && mCt.includes('application/json')) {
             const males = await mRes.json();
             if (Array.isArray(males)) {
-              list.push(
-                ...males.map((v) => ({ ...v, gender: v.gender || 'পুরুষ', villageName: vName }))
-              );
+              list.push(...males.map((v) => ({ ...v, gender: v.gender || 'পুরুষ', villageName: vName })));
             }
           }
-        } catch {}
+        } catch (e) {}
 
         try {
           const fRes = await fetch(getStaticUrl(`villages/${folder}/female.json`));
@@ -533,23 +295,39 @@ export const App: React.FC = () => {
           if (fRes.ok && fCt.includes('application/json')) {
             const females = await fRes.json();
             if (Array.isArray(females)) {
-              list.push(
-                ...females.map((v) => ({ ...v, gender: v.gender || 'মহিলা', villageName: vName }))
-              );
+              list.push(...females.map((v) => ({ ...v, gender: v.gender || 'মহিলা', villageName: vName })));
             }
           }
-        } catch {}
+        } catch (e) {}
 
         if (list.length > 0) {
           fallbackData[vName] = list.map((v) => prepareVoter(v, vName));
         }
-      } catch {}
+      } catch (e) {}
+    }
+
+    if (hasValidVillagesData(fallbackData)) {
+      setVillagesData(fallbackData);
+      saveVillagesToOfflineCache(fallbackData).catch(() => false);
+      return fallbackData;
+    }
+
+    // Final offline IndexedDB fallback (guarantees full PWA/Web offline availability after initial login)
+    const cachedData = await loadVillagesFromOfflineCache();
+    if (cachedData && hasValidVillagesData(cachedData)) {
+      setVillagesData(cachedData);
+      return cachedData;
     }
 
     setVillagesData(fallbackData);
     return fallbackData;
   }, [getStaticUrl]);
 
+  const isDevUserActiveRef = useRef(Boolean(initialDevEmail));
+  const villagesDataRef = useRef(villagesData);
+  villagesDataRef.current = villagesData;
+
+  // Browser testing helper to verify UI flows
   useEffect(() => {
     if (initialDevEmail) {
       loadVillages();
@@ -566,11 +344,18 @@ export const App: React.FC = () => {
     }
   }, [initialDevEmail, loadVillages]);
 
-  // Persistent Firebase Authentication + Online Session Verification (No 24h auto-logout!)
+  // Listen for Firebase Auth state changes
   useEffect(() => {
+    // Safety fallback timeout to prevent infinite spinner
     const authSafetyTimer = setTimeout(() => {
-      setIsAuthChecking((prev) => (prev ? false : false));
-    }, 1800);
+      setIsAuthChecking((prev) => {
+        if (prev) {
+          console.warn('Auth check safety fallback triggered');
+          return false;
+        }
+        return false;
+      });
+    }, 1500);
 
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       clearTimeout(authSafetyTimer);
@@ -578,23 +363,32 @@ export const App: React.FC = () => {
         setIsAuthChecking(false);
         return;
       }
-      const effectiveUser =
-        user ||
-        (safeLocalGet('voter_verified_auth_email')
-          ? ({ email: safeLocalGet('voter_verified_auth_email') } as any)
-          : null);
+      if (user) {
+        const fallbackSignInMs = user.metadata?.lastSignInTime
+          ? Date.parse(user.metadata.lastSignInTime)
+          : null;
+        const expiry = getLoginExpiryStatus({
+          email: user.email,
+          fallbackSignInTimeMs: Number.isNaN(fallbackSignInMs as number) ? null : fallbackSignInMs,
+        });
 
-      if (effectiveUser) {
-        setCurrentUser(effectiveUser);
-        setAuthStatusText('ইন্টারনেট সংযোগ ও ভোটার ডাটা প্রস্তুত হচ্ছে...');
-
-        let mySessionId = safeLocalGet('voter_device_session_id');
-        if (!mySessionId) {
-          mySessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10);
-          safeLocalSet('voter_device_session_id', mySessionId);
+        if (expiry.isExpired) {
+          await perform24HourAutoLogout(user.email);
+          setIsAuthChecking(false);
+          return;
         }
 
-        if (effectiveUser.email) {
+        setCurrentUser(user);
+        setAuthStatusText('ভোটার ডাটা লোড হচ্ছে...');
+
+        // Register / validate device session
+        let mySessionId = localStorage.getItem('voter_device_session_id');
+        if (!mySessionId) {
+          mySessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10);
+          localStorage.setItem('voter_device_session_id', mySessionId);
+        }
+
+        if (user.email) {
           const ua = navigator.userAgent;
           let detectedDevice = 'Mobile Web';
           if (/Android/i.test(ua)) detectedDevice = 'Android Mobile';
@@ -602,6 +396,7 @@ export const App: React.FC = () => {
           else if (/Windows/i.test(ua)) detectedDevice = 'Windows PC';
           else if (/Macintosh/i.test(ua)) detectedDevice = 'Mac Computer';
 
+          // Clean up any existing listeners before setting up new ones
           if (sessionListenerUnsubRef.current) {
             sessionListenerUnsubRef.current();
             sessionListenerUnsubRef.current = null;
@@ -611,68 +406,62 @@ export const App: React.FC = () => {
             sessionIntervalRef.current = null;
           }
 
-          clientRegisterSession(effectiveUser.email, mySessionId, detectedDevice);
+          // 1. Client store backup for offline resilience (instant, synchronous)
+          clientRegisterSession(user.email, mySessionId, detectedDevice);
 
-          if (navigator.onLine) {
-            cloudRegisterSession(effectiveUser.email, mySessionId, detectedDevice)
-              .then(async (res) => {
-                if (res.isBlocked) {
-                  safeLocalRemove('voter_verified_auth_email');
-                  safeLocalRemove('voter_device_session_id');
-                  await signOut(auth).catch(() => {});
-                  setCurrentUser(null);
-                  setLoginAlert({
-                    text: 'আপনার অ্যাকাউন্টটি অ্যাডমিন কর্তৃক ব্লক করা হয়েছে।',
-                    isError: true,
-                  });
-                  return;
-                }
-                if (res.maintenanceBlocked) {
-                  safeLocalRemove('voter_verified_auth_email');
-                  safeLocalRemove('voter_device_session_id');
-                  await signOut(auth).catch(() => {});
-                  setCurrentUser(null);
-                  setLoginAlert({
-                    text: `${res.maintenanceMessage || 'সিস্টেম রক্ষণাবেক্ষণের কাজ চলছে।'}`,
-                    isError: true,
-                  });
-                }
-              })
-              .catch((err) => {
-                console.warn('Notice: cloudRegisterSession background fallback:', err);
-              });
+          // 2. Central Firebase Cloud Session Registration asynchronously (never blocks offline app open)
+          cloudRegisterSession(user.email, mySessionId, detectedDevice)
+            .then(async (res) => {
+              if (res.isBlocked) {
+                await signOut(auth).catch(() => {});
+                setCurrentUser(null);
+                setLoginAlert({
+                  text: '🚫 আপনার অ্যাকাউন্টটি অ্যাডমিন কর্তৃক ব্লক করা হয়েছে।',
+                  isError: true,
+                });
+                return;
+              }
+              if (res.maintenanceBlocked) {
+                await signOut(auth).catch(() => {});
+                setCurrentUser(null);
+                setLoginAlert({
+                  text: `🔧 ${res.maintenanceMessage || 'সিস্টেম রক্ষণাবেক্ষণের কাজ চলছে।'}`,
+                  isError: true,
+                });
+              }
+            })
+            .catch((err) => {
+              console.warn('Notice: cloudRegisterSession background fallback:', err);
+            });
 
+          // 3. Server API registration if backend dev server is running
+          if (!isDeviceOffline()) {
             fetch('/api/session/register', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                email: effectiveUser.email,
-                sessionId: mySessionId,
-                deviceName: detectedDevice,
-              }),
+              body: JSON.stringify({ email: user.email, sessionId: mySessionId, deviceName: detectedDevice }),
             }).catch(() => null);
           }
 
+          // 4. Set up periodic heartbeat (every 8 seconds) and session validation
           sessionIntervalRef.current = setInterval(async () => {
-            const currentSid = safeLocalGet('voter_device_session_id');
-            if (!currentSid || !effectiveUser.email) return;
+            const currentSid = localStorage.getItem('voter_device_session_id');
+            if (!currentSid || !user.email) return;
 
             clientHeartbeat(currentSid);
-            if (!navigator.onLine) return;
+            if (isDeviceOffline()) return;
 
-            cloudHeartbeat(currentSid, effectiveUser.email);
+            cloudHeartbeat(currentSid, user.email);
 
             try {
               const valRes = await fetch(
-                `/api/session/validate?email=${encodeURIComponent(
-                  effectiveUser.email
-                )}&sessionId=${encodeURIComponent(currentSid)}`
+                `/api/session/validate?email=${encodeURIComponent(user.email)}&sessionId=${encodeURIComponent(currentSid)}`
               );
               const vct = valRes.headers.get('content-type') || '';
               if (valRes.ok && vct.includes('application/json')) {
                 const data = await valRes.json();
                 if (data.isValid === false && data.reason === 'another_device_logged_in') {
-                  const activeSid = safeLocalGet('voter_device_session_id');
+                  const activeSid = localStorage.getItem('voter_device_session_id');
                   if (activeSid === mySessionId && !isLoggingOut) {
                     if (sessionIntervalRef.current) {
                       clearInterval(sessionIntervalRef.current);
@@ -685,22 +474,22 @@ export const App: React.FC = () => {
             } catch {}
           }, 8000);
 
+          // 5. Real-time Firebase Cloud listener for remote kicks, another device login, or live admin block
           try {
             sessionListenerUnsubRef.current = listenForSessionTermination(
               mySessionId,
               (reason) => {
-                const currentSid = safeLocalGet('voter_device_session_id');
+                const currentSid = localStorage.getItem('voter_device_session_id');
                 if (reason === 'user_blocked') {
                   if (sessionIntervalRef.current) {
                     clearInterval(sessionIntervalRef.current);
                     sessionIntervalRef.current = null;
                   }
-                  safeLocalRemove('voter_device_session_id');
-                  safeLocalRemove('voter_verified_auth_email');
+                  localStorage.removeItem('voter_device_session_id');
                   signOut(auth).catch(() => {});
                   setCurrentUser(null);
                   setLoginAlert({
-                    text: 'আপনার অ্যাকাউন্টটি অ্যাডমিন কর্তৃক ব্লক করা হয়েছে।',
+                    text: '🚫 আপনার অ্যাকাউন্টটি অ্যাডমিন কর্তৃক ব্লক করা হয়েছে।',
                     isError: true,
                   });
                   return;
@@ -713,33 +502,37 @@ export const App: React.FC = () => {
                   setIsAnotherDeviceOpen(true);
                 }
               },
-              effectiveUser.email
+              user.email
             );
           } catch {}
         }
 
         const data = await loadVillages();
 
-        const savedRaw = safeLocalGet('voterAppSavedState');
+        // Restore saved app state if available
+        const savedRaw = localStorage.getItem('voterAppSavedState');
         if (savedRaw) {
           try {
             const state: SavedAppState = JSON.parse(savedRaw);
             if (state.activeVillage) {
               if (state.activeVillage === 'all') {
+                const allList = Object.values(data).flat();
                 setSearchTitle('সকল গ্রাম');
                 setActiveVillageKey('all');
-                setSavedSearch({ ...EMPTY_FILTERS, ...state.search });
-                setSavedSettings((prev) => ({ ...prev, ...state.settings }));
+                setCurrentVoters(allList);
+                setSavedSearch(state.search);
+                setSavedSettings(state.settings);
                 setActiveScreen('search');
               } else if (data[state.activeVillage]) {
                 setSearchTitle(state.activeVillage);
                 setActiveVillageKey(state.activeVillage);
-                setSavedSearch({ ...EMPTY_FILTERS, ...state.search });
-                setSavedSettings((prev) => ({ ...prev, ...state.settings }));
+                setCurrentVoters(data[state.activeVillage]);
+                setSavedSearch(state.search);
+                setSavedSettings(state.settings);
                 setActiveScreen('search');
               }
             }
-          } catch {}
+          } catch (e) {}
         }
 
         setIsAuthChecking(false);
@@ -754,173 +547,125 @@ export const App: React.FC = () => {
       unsubscribe();
       if (sessionIntervalRef.current) clearInterval(sessionIntervalRef.current);
     };
-  }, [loadVillages, isLoggingOut]);
+  }, [loadVillages, perform24HourAutoLogout]);
 
-  // Android Hardware Back & Browser History Handler
+  // Continuous 24-hour login enforcement while app is open or resumed from background
   useEffect(() => {
-    const handleBackAction = (): boolean => {
-      if (detailVoter) {
-        setDetailVoter(null);
-        return true;
+    if (!currentUser?.email) return;
+
+    const verify24HourWindow = () => {
+      const rawLastSignIn = (currentUser as any)?.metadata?.lastSignInTime;
+      const fallbackSignInMs = rawLastSignIn ? Date.parse(rawLastSignIn) : null;
+      const status = getLoginExpiryStatus({
+        email: currentUser.email,
+        fallbackSignInTimeMs: Number.isNaN(fallbackSignInMs as number) ? null : fallbackSignInMs,
+      });
+      if (status.isExpired) {
+        perform24HourAutoLogout(currentUser.email);
       }
-      if (isSlipModalOpen) {
-        setIsSlipModalOpen(false);
-        return true;
+    };
+
+    verify24HourWindow();
+    const expiryTicker = setInterval(verify24HourWindow, 30 * 1000);
+    const onVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        verify24HourWindow();
       }
-      if (isThemeSheetOpen) {
-        setIsThemeSheetOpen(false);
-        return true;
-      }
-      if (isAdminPanelOpen) {
-        setIsAdminPanelOpen(false);
-        return true;
-      }
-      if (isLogoutOpen) {
-        setIsLogoutOpen(false);
-        return true;
-      }
-      if (activeScreen !== 'home') {
+    };
+
+    window.addEventListener('focus', onVisibilityOrFocus);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+
+    return () => {
+      clearInterval(expiryTicker);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+    };
+  }, [currentUser, perform24HourAutoLogout]);
+
+  // Handle browser popstate for back button
+  useEffect(() => {
+    const handlePopState = () => {
+      if (activeScreen === 'search' || activeScreen === 'analytics') {
         setActiveScreen('home');
         setActiveVillageKey('');
-        safeLocalRemove('voterAppSavedState');
-        return true;
+        localStorage.removeItem('voterAppSavedState');
       }
-      return false;
     };
-
-    const handlePopState = () => {
-      handleBackAction();
-    };
-
-    (window as any).__HANDLE_ANDROID_BACK__ = handleBackAction;
     window.addEventListener('popstate', handlePopState);
-    return () => {
-      window.removeEventListener('popstate', handlePopState);
-    };
-  }, [
-    activeScreen,
-    detailVoter,
-    isSlipModalOpen,
-    isThemeSheetOpen,
-    isAdminPanelOpen,
-    isLogoutOpen,
-  ]);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [activeScreen]);
 
-  const handleSelectVillage = (
-    village: string,
-    preset?: { ageGroup?: AgeGroupFilter; profession?: string }
-  ) => {
-    if (!isAdmin && disabledVillagesList.includes(village)) {
-      showToast(`"${village}" গ্রামের ভোটার তথ্য বর্তমানে অ্যাডমিন কর্তৃক বন্ধ রয়েছে।`);
-      return;
-    }
-    const nextSearch: AppSearchFilters = {
-      ...EMPTY_FILTERS,
-      searchField: preset?.profession ? 'profession' : 'name',
-      query: preset?.profession || '',
-      ageGroup: preset?.ageGroup || '',
-    };
+  const handleSelectVillage = (village: string) => {
+    const list = villagesData[village] || [];
     setSearchTitle(village);
     setActiveVillageKey(village);
-    setSavedSearch(nextSearch);
+    setCurrentVoters(list);
+    setSavedSearch({
+      serial: '',
+      name: '',
+      father: '',
+      mother: '',
+      dob: '',
+      profession: '',
+      gender: '',
+    });
     setActiveScreen('search');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
     window.history.pushState({ screen: 'search', village }, 'Search', '#search');
 
     const state: SavedAppState = {
       activeVillage: village,
-      search: nextSearch,
+      search: { serial: '', name: '', father: '', mother: '', dob: '', profession: '', gender: '' },
       settings: savedSettings,
     };
-    safeLocalSet('voterAppSavedState', JSON.stringify(state));
+    localStorage.setItem('voterAppSavedState', JSON.stringify(state));
   };
 
-  const handleOpenGlobalSearch = (preset?: {
-    searchField?: SearchFieldMode;
-    query?: string;
-    omni?: string;
-    ageGroup?: AgeGroupFilter;
-    campaignFilter?: CampaignStatusFilter;
-    profession?: string;
-    fullList?: boolean;
-  }) => {
-    const allList = Object.values(accessibleVillagesData).flat();
+  const handleOpenGlobalSearch = () => {
+    const allList = Object.values(villagesData).flat();
     if (allList.length === 0) {
-      showToast('দুঃখিত, বর্তমানে কোনো সক্রিয় গ্রামের ভোটার তথ্য উন্মুক্ত নেই!');
+      showToast('দুঃখিত, এখনো কোনো গ্রামের তথ্য যুক্ত করা হয়নি!');
       return;
     }
-    const resolvedField: SearchFieldMode = preset?.profession
-      ? 'profession'
-      : preset?.searchField || 'name';
-    const resolvedQuery =
-      preset?.profession || preset?.query || preset?.omni || '';
-
-    const nextSearch: AppSearchFilters = {
-      ...EMPTY_FILTERS,
-      searchField: resolvedField,
-      query: resolvedQuery,
-      ageGroup: preset?.ageGroup || '',
-      campaignFilter: preset?.campaignFilter || '',
-    };
-    const nextSettings: AppSettings = {
-      ...savedSettings,
-      fullList: preset?.fullList ?? savedSettings.fullList,
-      migrated: false,
-    };
     setSearchTitle('সকল গ্রাম');
     setActiveVillageKey('all');
-    setSavedSearch(nextSearch);
-    setSavedSettings(nextSettings);
+    setCurrentVoters(allList);
+    setSavedSearch({
+      serial: '',
+      name: '',
+      father: '',
+      mother: '',
+      dob: '',
+      profession: '',
+      gender: '',
+    });
     setActiveScreen('search');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
     window.history.pushState({ screen: 'search', village: 'all' }, 'Search', '#search');
 
     const state: SavedAppState = {
       activeVillage: 'all',
-      search: nextSearch,
-      settings: nextSettings,
+      search: { serial: '', name: '', father: '', mother: '', dob: '', profession: '', gender: '' },
+      settings: savedSettings,
     };
-    safeLocalSet('voterAppSavedState', JSON.stringify(state));
-  };
-
-  const handleSwitchVillageInSearch = (targetKey: string) => {
-    if (targetKey === 'all') {
-      setSearchTitle('সকল গ্রাম');
-      setActiveVillageKey('all');
-    } else if (accessibleVillagesData[targetKey]) {
-      setSearchTitle(targetKey);
-      setActiveVillageKey(targetKey);
-    }
+    localStorage.setItem('voterAppSavedState', JSON.stringify(state));
   };
 
   const handleOpenAnalytics = (village?: string) => {
     setAnalyticsVillage(village || 'all');
     setActiveScreen('analytics');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    window.history.pushState(
-      { screen: 'analytics', village: village || 'all' },
-      'Analytics',
-      '#analytics'
-    );
-  };
-
-  const handleOpenSavedHub = () => {
-    setActiveScreen('saved');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    window.history.pushState({ screen: 'saved' }, 'Saved', '#saved');
+    window.history.pushState({ screen: 'analytics', village: village || 'all' }, 'Analytics', '#analytics');
   };
 
   const handleBackToHome = () => {
     setActiveScreen('home');
     setActiveVillageKey('');
-    safeLocalRemove('voterAppSavedState');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    localStorage.removeItem('voterAppSavedState');
     if (window.location.hash) {
       window.history.replaceState({ screen: 'home' }, 'Home', window.location.pathname);
     }
   };
 
-  const handleDockNavigate = (screen: AppScreenType) => {
+  const handleDockNavigate = (screen: 'home' | 'search' | 'analytics') => {
     if (screen === 'home') {
       handleBackToHome();
     } else if (screen === 'search') {
@@ -929,31 +674,27 @@ export const App: React.FC = () => {
       } else {
         handleOpenGlobalSearch();
       }
-    } else if (screen === 'saved') {
-      handleOpenSavedHub();
     } else if (screen === 'analytics') {
       handleOpenAnalytics(activeVillageKey || 'all');
     }
   };
 
-  const handleStateChange = useCallback(
-    (search: AppSearchFilters, settings: AppSettings) => {
-      setSavedSearch(search);
-      setSavedSettings(settings);
-      if (activeVillageKey) {
-        const state: SavedAppState = {
-          activeVillage: activeVillageKey,
-          search,
-          settings,
-        };
-        safeLocalSet('voterAppSavedState', JSON.stringify(state));
-      }
-    },
-    [activeVillageKey]
-  );
+  const handleStateChange = (search: AppSearchFilters, settings: AppSettings) => {
+    setSavedSearch(search);
+    setSavedSettings(settings);
+    if (activeVillageKey) {
+      const state: SavedAppState = {
+        activeVillage: activeVillageKey,
+        search,
+        settings,
+      };
+      localStorage.setItem('voterAppSavedState', JSON.stringify(state));
+    }
+  };
 
   const executeLogout = async () => {
     setIsLoggingOut(true);
+    // Unsubscribe from session listener and stop heartbeat
     if (sessionListenerUnsubRef.current) {
       sessionListenerUnsubRef.current();
       sessionListenerUnsubRef.current = null;
@@ -964,22 +705,20 @@ export const App: React.FC = () => {
     }
 
     const email = currentUser?.email;
-    const sessionId = safeLocalGet('voter_device_session_id');
+    const sessionId = localStorage.getItem('voter_device_session_id');
 
-    safeLocalRemove('voter_device_session_id');
-    safeLocalRemove('voter_verified_auth_email');
-    safeLocalRemove('voter_dev_test_email');
-    safeLocalRemove('voterAppSavedState');
-    isDevUserActiveRef.current = false;
+    clearLoginTimestamp();
+    localStorage.removeItem('voter_device_session_id');
+    localStorage.removeItem('voterAppSavedState');
 
     if (email && sessionId) {
       try {
         await cloudEndSession(sessionId, email, 'logout');
-      } catch {}
+      } catch (e) {}
 
       try {
         clientEndSession(sessionId, email, 'logout');
-      } catch {}
+      } catch (e) {}
 
       try {
         await fetch('/api/session/logout', {
@@ -987,7 +726,7 @@ export const App: React.FC = () => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, sessionId }),
         });
-      } catch {}
+      } catch (e) {}
     }
 
     try {
@@ -999,7 +738,7 @@ export const App: React.FC = () => {
     setIsLoggingOut(false);
     setIsLogoutOpen(false);
     setIsAnotherDeviceOpen(false);
-    setLoginAlert(null);
+    setLoginAlert(null); // Clear any old login alerts
     setCurrentUser(null);
     setActiveScreen('home');
   };
@@ -1014,23 +753,24 @@ export const App: React.FC = () => {
       sessionIntervalRef.current = null;
     }
     setIsAnotherDeviceOpen(false);
-    safeLocalRemove('voter_device_session_id');
-    safeLocalRemove('voter_verified_auth_email');
-    safeLocalRemove('voterAppSavedState');
+    clearLoginTimestamp();
+    localStorage.removeItem('voter_device_session_id');
+    localStorage.removeItem('voterAppSavedState');
     signOut(auth).catch(() => {});
     setCurrentUser(null);
     setActiveScreen('home');
     setLoginAlert({
-      text: 'আপনার অ্যাকাউন্টটি অন্য একটি মোবাইলে লগইন করা হয়েছে! এক সাথে কেবল একটি মোবাইলেই ব্যবহার করা যাবে, তাই এই ডিভাইসটি স্বয়ংক্রিয়ভাবে লগআউট করা হয়েছে।',
+      text: '⚠️ আপনার অ্যাকাউন্টটি অন্য একটি মোবাইলে লগইন করা হয়েছে! এক সাথে কেবল একটি মোবাইলেই ব্যবহার করা যাবে, তাই এই ডিভাইসটি স্বয়ংক্রিয়ভাবে লগআউট করা হয়েছে।',
       isError: true,
     });
   };
 
+  // Auth checking loading screen
   if (isAuthChecking) {
     return <LoadingScreen statusText={authStatusText} />;
   }
 
-  // 1. Not logged in -> Show LoginScreen
+  // Login view if not authenticated
   if (!currentUser) {
     return (
       <>
@@ -1039,90 +779,44 @@ export const App: React.FC = () => {
           initialMessage={loginAlert}
           onLoginSuccess={async (email) => {
             setLoginAlert(null);
-            const sid =
-              safeLocalGet('voter_device_session_id') ||
-              'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10);
-            safeLocalSet('voter_device_session_id', sid);
-            safeLocalSet('voter_verified_auth_email', email);
-            clientRegisterSession(email, sid, 'App Session');
-            fetch('/api/session/register', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ email, sessionId: sid, deviceName: 'Web/Preview' }),
-            }).catch(() => null);
-            setCurrentUser((prev) => prev || ({ email } as any));
+            recordSuccessfulLoginTimestamp(email);
             if (Object.keys(villagesData).length === 0) {
               await loadVillages();
             }
+            setCurrentUser({ email } as any);
           }}
         />
       </>
     );
   }
 
-  // 2. Logged in (persistent!) -> Verify Internet Connection before allowing entry (NEVER signs out!)
-  if (!isOnline) {
-    return (
-      <div className="min-h-screen m3-surface flex items-center justify-center p-4">
-        <div className="m3-card-elevated max-w-sm w-full rounded-[28px] p-7 text-center space-y-4 animate-m3-scale">
-          <div className="w-16 h-16 rounded-3xl bg-[var(--md-error-container)] text-[var(--md-on-error-container)] flex items-center justify-center mx-auto">
-            <WifiOff className="w-8 h-8" />
-          </div>
-          <div className="space-y-1.5">
-            <h2 className="text-xl font-black">ইন্টারনেট সংযোগ প্রয়োজন</h2>
-            <p className="text-xs sm:text-sm text-[var(--md-on-surface-variant)] leading-relaxed">
-              অ্যাপটিতে প্রবেশ ও ব্যবহারের জন্য সক্রিয় ইন্টারনেট সংযোগ আবশ্যক। আপনার অ্যাকাউন্ট (
-              <b className="text-[var(--md-on-surface)]">{currentUser.email}</b>) লগইন অবস্থাতেই সংরক্ষিত আছে — ডাটা বা ওয়াইফাই চালু করলেই সরাসরি ঢুকে যাবে।
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={isCheckingConnection}
-            onClick={() => verifyOnlineConnection()}
-            className="w-full m3-btn-filled py-3.5 text-xs sm:text-sm inline-flex items-center justify-center gap-2"
-          >
-            <RefreshCw className={`w-4 h-4 ${isCheckingConnection ? 'animate-spin' : ''}`} />
-            <span>
-              {isCheckingConnection ? 'সংযোগ যাচাই হচ্ছে...' : 'সংযোগ পুনরায় পরীক্ষা করুন'}
-            </span>
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // 3. Maintenance Mode Gate for non-admins
+  // Maintenance lock screen for non-admin users when enabled remotely by admin
   if (appConfig.maintenanceMode && !isAdmin) {
     return (
-      <div className="min-h-screen m3-surface flex items-center justify-center p-4">
-        <div className="m3-card-elevated max-w-md w-full rounded-[28px] p-7 text-center space-y-4">
-          <div className="w-16 h-16 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center mx-auto">
-            <Wrench className="w-8 h-8" />
+      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+        <div className="bg-white max-w-md w-full rounded-3xl shadow-xl border border-amber-200 p-7 text-center space-y-4">
+          <div className="w-16 h-16 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center text-3xl mx-auto">
+            🔧
           </div>
-          <h2 className="text-xl font-black">অ্যাপ রক্ষণাবেক্ষণ মোড চালু</h2>
-          <p className="text-sm text-[var(--md-on-surface-variant)] leading-relaxed">
-            {appConfig.maintenanceMessage ||
-              'সিস্টেম রক্ষণাবেক্ষণের কাজ চলছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'}
+          <h2 className="text-xl font-black text-slate-900">অ্যাপ রক্ষণাবেক্ষণ মোড চালু</h2>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            {appConfig.maintenanceMessage || 'সিস্টেম রক্ষণাবেক্ষণের কাজ চলছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'}
           </p>
-          <div className="text-xs text-[var(--md-on-surface-variant)]">
-            লগইন: {currentUser.email}
-          </div>
+          <div className="text-xs text-slate-400">লগইন: {currentUser.email}</div>
           <button
             type="button"
             onClick={executeLogout}
-            className="w-full m3-btn-filled py-3 text-xs"
+            className="w-full py-3 bg-slate-900 hover:bg-black text-white rounded-xl text-xs font-bold cursor-pointer transition"
           >
-            লগআউট করুন
+            🚪 লগআউট করুন
           </button>
         </div>
       </div>
     );
   }
 
-  const savedBadgeCount = trackerSummary.annotatedCount;
-
   return (
-    <div className="min-h-screen w-full m3-surface flex flex-col justify-start antialiased">
+    <div className="min-h-screen w-full bg-[#F0F3F8] flex flex-col justify-start text-slate-800 antialiased selection:bg-indigo-500 selection:text-white">
       {/* In-App APK Auto Update Notification Banner */}
       <AppUpdateBanner globalAutoUpdateEnabled={appConfig.autoUpdateEnabled !== false} />
 
@@ -1131,95 +825,51 @@ export const App: React.FC = () => {
         <div
           role="region"
           aria-label="অ্যাডমিন ঘোষণা"
-          className="bg-amber-600 text-white px-4 py-2 text-xs font-bold text-center shadow-xs flex items-center justify-center gap-2"
+          className="bg-gradient-to-r from-amber-500 via-orange-500 to-amber-500 text-white px-4 py-2 text-xs font-bold text-center shadow-sm flex items-center justify-center gap-2"
         >
-          <Megaphone className="w-4 h-4 shrink-0" />
+          <span>📢</span>
           <span>{appConfig.announcementText}</span>
         </div>
       )}
 
-      {/* Responsive Mobile-First Viewport Container */}
-      <div className="w-full max-w-6xl mx-auto px-2.5 sm:px-6 lg:px-8 py-3 sm:py-5 flex-1 flex flex-col">
-        <main className="flex-1 pb-safe-nav">
+      {/* Responsive Viewport Container: Fits mobile perfectly & expands beautifully on PC */}
+      <div className="w-full max-w-6xl mx-auto px-2.5 sm:px-6 lg:px-8 py-3 sm:py-6 flex-1 flex flex-col">
+        {/* Main Content Viewport */}
+        <main className="flex-1 pb-20 sm:pb-24">
           {activeScreen === 'home' && (
             <HomeScreen
               userEmail={currentUser.email}
-              villagesData={accessibleVillagesData}
-              allVillagesData={villagesData}
-              disabledVillages={disabledVillagesList}
-              allowSlipPrint={effectiveAllowSlipPrint}
-              annotationsMap={annotationsMap}
-              onSelectVillage={(v) => handleSelectVillage(v)}
-              onOpenGlobalSearch={handleOpenGlobalSearch}
-              onOpenSavedHub={handleOpenSavedHub}
-              onOpenAnalytics={handleOpenAnalytics}
-              onOpenSlipModal={handleOpenSlipModal}
-              onOpenThemeSettings={() => setIsThemeSheetOpen(true)}
-              isAdmin={isAdmin}
-              onOpenAdminPanel={() => setIsAdminPanelOpen(true)}
+              villagesData={villagesData}
+              onSelectVillage={handleSelectVillage}
               onOpenUpdateModal={() => window.dispatchEvent(new Event('voter_open_update_modal'))}
               onLogoutClick={() => setIsLogoutOpen(true)}
-              showToast={showToast}
             />
           )}
 
           {activeScreen === 'search' && (
             <SearchScreen
-              key={activeVillageKey || 'all'}
               villageTitle={searchTitle}
               villageKey={activeVillageKey}
               voters={currentVoters}
-              villageNames={Object.keys(accessibleVillagesData)}
-              villageOptions={villageMenuOptions}
-              onSwitchVillage={handleSwitchVillageInSearch}
-              allowSlipPrint={effectiveAllowSlipPrint}
-              annotationsMap={annotationsMap}
-              onAnnotationsChanged={refreshAnnotations}
-              onOpenVoterDetail={handleOpenVoterDetail}
               initialSearch={savedSearch}
               initialSettings={savedSettings}
               onBack={handleBackToHome}
-              onOpenAnalytics={handleOpenAnalytics}
               onOpenSlipModal={handleOpenSlipModal}
-              onLogoutClick={() => setIsLogoutOpen(true)}
               showToast={showToast}
               onStateChange={handleStateChange}
             />
           )}
 
-          {activeScreen === 'saved' && (
-            <SavedVotersScreen
-              villagesData={accessibleVillagesData}
-              annotationsMap={annotationsMap}
-              slipQueue={slipQueue}
-              allowSlipPrint={effectiveAllowSlipPrint}
-              isAdmin={isAdmin}
-              sharedRulesNeeded={sharedRulesNeeded}
-              sharedSyncSource={sharedSyncSource}
-              onAnnotationsChanged={refreshAnnotations}
-              onSlipQueueChanged={refreshSlipQueue}
-              onBackHome={handleBackToHome}
-              onOpenSlipModal={handleOpenSlipModal}
-              onOpenVoterDetail={handleOpenVoterDetail}
-              showToast={showToast}
-            />
-          )}
-
           {activeScreen === 'analytics' && (
             <AnalyticsScreen
-              villagesData={accessibleVillagesData}
-              annotationsMap={annotationsMap}
+              villagesData={villagesData}
               initialVillage={analyticsVillage}
               onNavigateHome={handleBackToHome}
-              onNavigateSearch={(village, preset) => {
-                if (village && accessibleVillagesData[village]) {
-                  handleSelectVillage(village, preset);
+              onNavigateSearch={(village) => {
+                if (village && villagesData[village]) {
+                  handleSelectVillage(village);
                 } else {
-                  handleOpenGlobalSearch({
-                    ageGroup: preset?.ageGroup,
-                    profession: preset?.profession,
-                    fullList: !preset?.ageGroup && !preset?.profession,
-                  });
+                  handleOpenGlobalSearch();
                 }
               }}
             />
@@ -1227,91 +877,52 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      {/* Material Design 3 Bottom Navigation Bar */}
+      {/* Floating Bottom Navigation Bar */}
       <NavigationDock
         activeScreen={activeScreen}
         onNavigate={handleDockNavigate}
         onOpenSlipModal={() => handleOpenSlipModal(null)}
-        allowSlipPrint={effectiveAllowSlipPrint}
         isAdmin={isAdmin}
         onOpenAdminPanel={() => setIsAdminPanelOpen(true)}
         onLogoutClick={() => setIsLogoutOpen(true)}
-        savedCount={savedBadgeCount}
-        slipQueueCount={slipQueue.length}
       />
 
-      {/* Material You Theme & Backup Settings Sheet */}
-      <ThemeSettingsSheet
-        isOpen={isThemeSheetOpen}
-        onClose={() => setIsThemeSheetOpen(false)}
-        prefs={themePrefs}
-        onChangePrefs={handleUpdateThemePrefs}
-        trackerStats={{
-          starredCount: trackerSummary.starredCount,
-          votedCount: trackerSummary.votedCount,
-          notesCount: trackerSummary.notesCount,
-        }}
-        onTrackerChanged={refreshAnnotations}
-        showToast={showToast}
-        onOpenUpdateModal={() => window.dispatchEvent(new Event('voter_open_update_modal'))}
-        onLogoutClick={() => setIsLogoutOpen(true)}
-        userEmail={currentUser.email}
-      />
-
-      {/* Voter Detail, Campaign Note & QR Bottom Sheet */}
-      <VoterDetailSheet
-        voter={detailVoter}
-        initialTab={detailTab}
-        annotationsMap={annotationsMap}
-        allowSlipPrint={effectiveAllowSlipPrint}
-        onAnnotationsChanged={refreshAnnotations}
-        onClose={() => setDetailVoter(null)}
-        onOpenSlipModal={(v) => handleOpenSlipModal(v)}
-        showToast={showToast}
-      />
-
-      {/* Logout Confirmation Dialog */}
+      {/* Logout Confirmation Modal */}
       <LogoutModal
         isOpen={isLogoutOpen}
-        isLoading={isLoggingOut}
-        onClose={() => setIsLogoutOpen(false)}
-        onConfirm={executeLogout}
-      />
+          isLoading={isLoggingOut}
+          onClose={() => setIsLogoutOpen(false)}
+          onConfirm={executeLogout}
+        />
 
-      {/* Another Device Logged In Dialog */}
-      <AnotherDeviceModal
-        isOpen={isAnotherDeviceOpen}
-        onRedirect={handleKickedRedirect}
-      />
+        {/* Another Device Logged In Modal */}
+        <AnotherDeviceModal
+          isOpen={isAnotherDeviceOpen}
+          onRedirect={handleKickedRedirect}
+        />
 
-      {/* Voter Slip Maker & Bluetooth Thermal Printer Modal */}
-      {effectiveAllowSlipPrint && (
+        {/* Voter Slip Maker & Print Modal */}
         <VoterSlipModal
           isOpen={isSlipModalOpen}
-          onClose={() => {
-            setIsSlipModalOpen(false);
-            refreshSlipQueue();
-          }}
+          onClose={() => setIsSlipModalOpen(false)}
           voter={slipModalVoter}
-          allVillages={accessibleVillagesData}
+          allVillages={villagesData}
         />
-      )}
 
-      {/* Super Admin Dashboard Modal */}
-      {isAdmin && (
-        <AdminPanelModal
-          isOpen={isAdminPanelOpen}
-          onClose={() => setIsAdminPanelOpen(false)}
-          currentUserEmail={currentUser.email || ''}
-          villageNames={Object.keys(villagesData)}
-        />
-      )}
+        {/* Super Admin Dashboard Modal (Protected: Only rendered/accessible for Admins) */}
+        {isAdmin && (
+          <AdminPanelModal
+            isOpen={isAdminPanelOpen}
+            onClose={() => setIsAdminPanelOpen(false)}
+            currentUserEmail={currentUser.email || ''}
+          />
+        )}
 
-      {/* Material 3 Snackbar Toast */}
-      <Toast message={toastMessage} />
+        {/* Toast Notification */}
+        <Toast message={toastMessage} />
 
-      {/* PWA In-App Install Prompt Banner */}
-      <InstallPwaBanner />
-    </div>
+        {/* PWA In-App Install Prompt Banner */}
+        <InstallPwaBanner />
+      </div>
   );
 };

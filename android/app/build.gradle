@@ -11,7 +11,7 @@ android {
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.voter.hoglabunia"
+        applicationId "com.voterapp.union"
         minSdk 23
         targetSdk 34
         versionCode dynamicVersionCode

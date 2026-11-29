@@ -9,8 +9,6 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
-import android.content.ClipData
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -25,9 +23,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.print.PrintAttributes
 import android.print.PrintManager
-import android.provider.MediaStore
 import android.provider.Settings
-import android.speech.RecognizerIntent
 import android.util.Base64
 import android.util.Log
 import android.view.View
@@ -77,7 +73,6 @@ class MainActivity : AppCompatActivity() {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var doubleBackToExitPressedOnce = false
     private var pendingApkFile: File? = null
-    @Volatile private var awaitingInstallPermissionFile: File? = null
     private var notifiedUpdateVersion: String? = null
 
     // Built-In In-App APK Download Manager state
@@ -101,21 +96,6 @@ class MainActivity : AppCompatActivity() {
 
     // WebViewAssetLoader serves assets from secure HTTPS origin to enable ES Modules & CORS without blank screen
     private val localAppUrl = "https://appassets.androidplatform.net/assets/public/index.html"
-    private val defaultLiveUrl = "https://rahatshari.github.io/hoglabunia-union-voter/"
-
-    // Auto-resume APK installation immediately after user enables "Allow from this source"
-    private val installPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        notifyWebInstallPermissionChanged()
-        val waiting = awaitingInstallPermissionFile
-        if (waiting != null && waiting.exists() && canInstallUnknownApps()) {
-            awaitingInstallPermissionFile = null
-            Handler(Looper.getMainLooper()).postDelayed({
-                installDownloadedApk(waiting)
-            }, 200)
-        }
-    }
 
     // File Chooser Launcher for uploads
     private val filePickerLauncher = registerForActivityResult(
@@ -138,39 +118,6 @@ class MainActivity : AppCompatActivity() {
             fileChooserCallback?.onReceiveValue(null)
         }
         fileChooserCallback = null
-    }
-
-    // Native Android Voice Search Launcher (works reliably inside WebView for Bengali bn-BD)
-    private val voiceRecognitionLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        try {
-            if (result.resultCode == RESULT_OK) {
-                val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                val spokenText = matches?.firstOrNull()?.trim() ?: ""
-                if (spokenText.isNotEmpty()) {
-                    val payload = JSONObject().put("text", spokenText).toString()
-                    val quoted = JSONObject.quote(payload)
-                    webView.post {
-                        webView.evaluateJavascript(
-                            "window.dispatchEvent(new CustomEvent('voter_native_voice_result', { detail: JSON.parse($quoted) }));",
-                            null
-                        )
-                    }
-                    return@registerForActivityResult
-                }
-            }
-            val errPayload = JSONObject().put("message", "কোনো কথা শোনা যায়নি, আবার চেষ্টা করুন").toString()
-            val quotedErr = JSONObject.quote(errPayload)
-            webView.post {
-                webView.evaluateJavascript(
-                    "window.dispatchEvent(new CustomEvent('voter_native_voice_error', { detail: JSON.parse($quotedErr) }));",
-                    null
-                )
-            }
-        } catch (e: Exception) {
-            Log.e("VoterApp", "voiceRecognitionLauncher error", e)
-        }
     }
 
     // Bluetooth, Location & Notification Permissions Launcher
@@ -223,32 +170,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         loadTargetUrl()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        notifyWebInstallPermissionChanged()
-        val waiting = awaitingInstallPermissionFile
-        if (waiting != null && waiting.exists() && canInstallUnknownApps()) {
-            awaitingInstallPermissionFile = null
-            Handler(Looper.getMainLooper()).postDelayed({
-                installDownloadedApk(waiting)
-            }, 250)
-        }
-    }
-
-    private fun notifyWebInstallPermissionChanged() {
-        try {
-            if (::webView.isInitialized) {
-                val allowed = canInstallUnknownApps()
-                webView.post {
-                    webView.evaluateJavascript(
-                        "window.dispatchEvent(new CustomEvent('voter_install_permission_changed', { detail: { allowed: $allowed } }));",
-                        null
-                    )
-                }
-            }
-        } catch (ignored: Exception) {}
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -375,7 +296,7 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return false
 
-                if (url.startsWith("tel:") || url.startsWith("mailto:") || url.startsWith("sms:") || url.startsWith("whatsapp:")) {
+                if (url.startsWith("tel:") || url.startsWith("mailto:") || url.startsWith("sms:")) {
                     try {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                         return true
@@ -389,7 +310,7 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
 
-                if (url.contains("wa.me") || url.contains("api.whatsapp.com") || url.contains("console.firebase.google.com") || url.contains("accounts.google.com")) {
+                if (url.contains("console.firebase.google.com") || url.contains("accounts.google.com")) {
                     try {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                         return true
@@ -415,12 +336,7 @@ class MainActivity : AppCompatActivity() {
                 if (request?.isForMainFrame == true) {
                     progressBar.visibility = View.GONE
                     swipeRefreshLayout.isRefreshing = false
-                    val failedUrl = request.url?.toString() ?: ""
-                    if (failedUrl.contains("appassets.androidplatform.net")) {
-                        view?.loadUrl(defaultLiveUrl)
-                    } else {
-                        errorView.visibility = View.VISIBLE
-                    }
+                    errorView.visibility = View.VISIBLE
                 }
             }
         }
@@ -439,7 +355,7 @@ class MainActivity : AppCompatActivity() {
         if (checkLocalAssetExists()) {
             webView.loadUrl(localAppUrl)
         } else {
-            webView.loadUrl(defaultLiveUrl)
+            errorView.visibility = View.VISIBLE
         }
     }
 
@@ -452,29 +368,22 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                webView.evaluateJavascript(
-                    "(function(){ return typeof window.__HANDLE_ANDROID_BACK__ === 'function' ? Boolean(window.__HANDLE_ANDROID_BACK__()) : false; })();"
-                ) { result ->
-                    if (result == "true") {
-                        return@evaluateJavascript
-                    }
-                    if (webView.canGoBack()) {
-                        webView.goBack()
+                if (webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    if (doubleBackToExitPressedOnce) {
+                        finish()
                     } else {
-                        if (doubleBackToExitPressedOnce) {
-                            finish()
-                        } else {
-                            doubleBackToExitPressedOnce = true
-                            Toast.makeText(
-                                this@MainActivity,
-                                getString(R.string.exit_prompt),
-                                Toast.LENGTH_SHORT
-                            ).show()
+                        doubleBackToExitPressedOnce = true
+                        Toast.makeText(
+                            this@MainActivity,
+                            getString(R.string.exit_prompt),
+                            Toast.LENGTH_SHORT
+                        ).show()
 
-                            Handler(Looper.getMainLooper()).postDelayed({
-                                doubleBackToExitPressedOnce = false
-                            }, 2000)
-                        }
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            doubleBackToExitPressedOnce = false
+                        }, 2000)
                     }
                 }
             }
@@ -1127,166 +1036,16 @@ class MainActivity : AppCompatActivity() {
         val safeVer = versionName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "latest" }
         val dir: File = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
         if (!dir.exists()) dir.mkdirs()
-        return File(dir, "Hoglabunia-Voter-App-v$safeVer.apk")
-    }
-
-    @Suppress("DEPRECATION")
-    private fun isApkPackageValid(file: File): Boolean {
-        return try {
-            if (!file.exists() || file.length() < 100_000L) return false
-            val archiveInfo = packageManager.getPackageArchiveInfo(file.absolutePath, 0)
-            archiveInfo != null
-        } catch (e: Exception) {
-            file.exists() && file.length() > 500_000L
-        }
+        return File(dir, "Union-Voter-App-v$safeVer.apk")
     }
 
     private fun hasExistingApkForVersion(versionName: String): Boolean {
         return try {
             val file = resolveApkFileForVersion(versionName)
-            isApkPackageValid(file)
+            file.exists() && file.length() > 100_000L
         } catch (e: Exception) {
             false
         }
-    }
-
-    private fun fetchTextFollowingRedirects(rawUrl: String, acceptHeader: String = "application/json, */*"): String? {
-        var conn: HttpURLConnection? = null
-        try {
-            var currentUrl = URL(rawUrl)
-            for (redirects in 0..10) {
-                conn = (currentUrl.openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = false
-                    connectTimeout = 12000
-                    readTimeout = 15000
-                    useCaches = false
-                    setRequestProperty("Cache-Control", "no-cache")
-                    setRequestProperty("User-Agent", "VoterAppAndroid/${getInstalledVersionName()}")
-                    setRequestProperty("Accept", acceptHeader)
-                }
-                conn.connect()
-                val code = conn.responseCode
-                if (code == HttpURLConnection.HTTP_MOVED_PERM ||
-                    code == HttpURLConnection.HTTP_MOVED_TEMP ||
-                    code == HttpURLConnection.HTTP_SEE_OTHER ||
-                    code == 307 ||
-                    code == 308
-                ) {
-                    val loc = conn.getHeaderField("Location")
-                    conn.disconnect()
-                    if (loc.isNullOrBlank() || redirects >= 10) return null
-                    currentUrl = URL(currentUrl, loc)
-                    continue
-                }
-                if (code !in 200..299) {
-                    conn.disconnect()
-                    return null
-                }
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                conn.disconnect()
-                return body
-            }
-        } catch (e: Exception) {
-            Log.w("VoterApp", "fetchTextFollowingRedirects failed for $rawUrl: ${e.message}")
-            try { conn?.disconnect() } catch (ignored: Exception) {}
-        }
-        return null
-    }
-
-    /**
-     * Native Kotlin GitHub Release & CDN version.json Checker (Zero CORS, Zero Carrier API Rate Limit!)
-     */
-    fun checkLatestReleaseNativeAsync(repoSlug: String) {
-        val cleanRepo = repoSlug.trim().ifBlank { "rahatshari/hoglabunia-union-voter" }
-        Thread {
-            val resultJson = JSONObject()
-            try {
-                // 1. Direct GitHub Release Asset CDN version.json (unlimited quota, follows 302 redirect natively!)
-                val cdnUrl = "https://github.com/$cleanRepo/releases/latest/download/version.json?t=${System.currentTimeMillis()}"
-                val cdnText = fetchTextFollowingRedirects(cdnUrl)
-                if (!cdnText.isNullOrBlank()) {
-                    try {
-                        val parsed = JSONObject(cdnText)
-                        val vName = parsed.optString("versionName", "").removePrefix("v").trim()
-                        val vCode = parsed.optInt("versionCode", 0)
-                        if (vName.isNotEmpty() || vCode > 0) {
-                            resultJson.put("versionJson", parsed)
-                        }
-                    } catch (ignored: Exception) {}
-                }
-
-                // 2. GitHub Releases REST API (rich release notes & exact asset URLs)
-                val apiUrl = "https://api.github.com/repos/$cleanRepo/releases/latest"
-                val apiText = fetchTextFollowingRedirects(apiUrl, "application/vnd.github+json")
-                if (!apiText.isNullOrBlank()) {
-                    try {
-                        val relObj = JSONObject(apiText)
-                        if (relObj.optString("tag_name", "").isNotBlank()) {
-                            resultJson.put("githubRelease", relObj)
-                        }
-                    } catch (ignored: Exception) {}
-                }
-
-                resultJson.put("success", resultJson.has("versionJson") || resultJson.has("githubRelease"))
-            } catch (e: Exception) {
-                resultJson.put("success", false)
-            }
-
-            val payload = resultJson.toString()
-            val quoted = JSONObject.quote(payload)
-            runOnUiThread {
-                try {
-                    if (::webView.isInitialized) {
-                        webView.evaluateJavascript(
-                            "window.dispatchEvent(new CustomEvent('voter_native_release_info', { detail: JSON.parse($quoted) }));",
-                            null
-                        )
-                    }
-                } catch (ignored: Exception) {}
-            }
-        }.start()
-    }
-
-    private fun updateDownloadSystemNotification(
-        versionName: String,
-        percent: Int,
-        indeterminate: Boolean,
-        completed: Boolean = false
-    ) {
-        try {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val channelId = "voter_apk_download_channel"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val channel = NotificationChannel(
-                    channelId,
-                    "অ্যাপ আপডেট ডাউনলোড",
-                    NotificationManager.IMPORTANCE_LOW
-                )
-                nm.createNotificationChannel(channel)
-            }
-            if (completed) {
-                nm.cancel(2027)
-                return
-            }
-            val openIntent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val pi = PendingIntent.getActivity(
-                this,
-                2027,
-                openIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            val builder = NotificationCompat.Builder(this, channelId)
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("⬇️ আপডেট ডাউনলোড হচ্ছে (v$versionName)")
-                .setContentText(if (indeterminate) "সার্ভারের সাথে সংযোগ হচ্ছে..." else "$percent% সম্পন্ন")
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .setProgress(100, percent.coerceIn(0, 100), indeterminate)
-                .setContentIntent(pi)
-            nm.notify(2027, builder.build())
-        } catch (ignored: Exception) {}
     }
 
     private fun cancelInAppApkDownload() {
@@ -1295,68 +1054,26 @@ class MainActivity : AppCompatActivity() {
             dlStatus = "cancelled"
             dlSpeedBps = 0L
             emitDownloadProgressToWeb()
-            updateDownloadSystemNotification(dlVersion, 0, false, completed = true)
         }
-    }
-
-    private fun normalizeDirectApkUrl(rawUrl: String): String {
-        val trimmed = rawUrl.trim()
-        val driveFileRegex = Regex("drive\\.google\\.com/file/d/([a-zA-Z0-9_-]+)", RegexOption.IGNORE_CASE)
-        val fileMatch = driveFileRegex.find(trimmed)
-        if (fileMatch != null) {
-            val id = fileMatch.groupValues[1]
-            return "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t"
-        }
-        val driveIdRegex = Regex("drive\\.google\\.com/(?:open|uc)\\?.*?[?&]?id=([a-zA-Z0-9_-]+)", RegexOption.IGNORE_CASE)
-        val idMatch = driveIdRegex.find(trimmed)
-        if (idMatch != null) {
-            val id = idMatch.groupValues[1]
-            return "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t"
-        }
-        if (trimmed.contains("dropbox.com/", ignoreCase = true)) {
-            if (trimmed.contains("dl=0")) return trimmed.replace("dl=0", "dl=1")
-            if (!trimmed.contains("dl=1")) return if (trimmed.contains("?")) "$trimmed&dl=1" else "$trimmed?dl=1"
-        }
-        return trimmed
     }
 
     /**
-     * Built-in In-App APK Download Manager using HttpURLConnection (follows GitHub / Google Drive / CDN redirects cleanly)
+     * Built-in In-App APK Download Manager using HttpURLConnection (follows GitHub CDN redirects cleanly)
      */
-    fun downloadApkAndPromptInstall(apkUrl: String, versionName: String, forceRedownload: Boolean = false) {
+    fun downloadApkAndPromptInstall(apkUrl: String, versionName: String) {
         if (dlStatus == "downloading" && activeDownloadThread?.isAlive == true) {
             emitDownloadProgressToWeb()
             return
         }
 
-        val effectiveUrl = normalizeDirectApkUrl(apkUrl)
         val targetFile = resolveApkFileForVersion(versionName)
-        pendingApkFile = targetFile
-
-        // Reuse valid already-downloaded APK immediately unless user clicked Force Re-download
-        if (!forceRedownload && isApkPackageValid(targetFile)) {
-            dlVersion = versionName
-            dlUrl = effectiveUrl
-            dlFileName = targetFile.name
-            dlBytes = targetFile.length()
-            dlTotal = dlBytes
-            dlPercent = 100
-            dlSpeedBps = 0L
-            dlStatus = "completed"
-            dlError = ""
-            emitDownloadProgressToWeb()
-            runOnUiThread {
-                installDownloadedApk(targetFile)
-            }
-            return
-        }
-
         val tempFile = File(targetFile.parentFile, "${targetFile.name}.part")
+        pendingApkFile = targetFile
 
         activeDownloadCancelled.set(false)
         dlStatus = "downloading"
         dlVersion = versionName
-        dlUrl = effectiveUrl
+        dlUrl = apkUrl
         dlBytes = 0L
         dlTotal = 0L
         dlPercent = 0
@@ -1364,7 +1081,6 @@ class MainActivity : AppCompatActivity() {
         dlError = ""
         dlFileName = targetFile.name
         emitDownloadProgressToWeb()
-        updateDownloadSystemNotification(versionName, 0, true, completed = false)
 
         val worker = Thread {
             var connection: HttpURLConnection? = null
@@ -1373,17 +1089,16 @@ class MainActivity : AppCompatActivity() {
             try {
                 if (tempFile.exists()) tempFile.delete()
 
-                var currentUrl = URL(effectiveUrl)
+                var currentUrl = URL(apkUrl)
                 var redirects = 0
                 var conn: HttpURLConnection
                 while (true) {
                     conn = (currentUrl.openConnection() as HttpURLConnection).apply {
                         instanceFollowRedirects = false
                         connectTimeout = 20000
-                        readTimeout = 45000
-                        useCaches = false
-                        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) VoterAppAndroid/${getInstalledVersionName()}")
-                        setRequestProperty("Accept", "*/*")
+                        readTimeout = 30000
+                        setRequestProperty("User-Agent", "VoterAppAndroid/${getInstalledVersionName()}")
+                        setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
                     }
                     conn.connect()
                     val code = conn.responseCode
@@ -1395,7 +1110,7 @@ class MainActivity : AppCompatActivity() {
                     ) {
                         val location = conn.getHeaderField("Location")
                         conn.disconnect()
-                        if (location.isNullOrBlank() || redirects >= 10) {
+                        if (location.isNullOrBlank() || redirects >= 8) {
                             throw Exception("রিডাইরেক্ট লিঙ্ক পাওয়া যায়নি ($code)")
                         }
                         currentUrl = URL(currentUrl, location)
@@ -1407,9 +1122,6 @@ class MainActivity : AppCompatActivity() {
 
                 connection = conn
                 if (conn.responseCode !in 200..299) {
-                    if (conn.responseCode == 404 || conn.responseCode == 403) {
-                        throw Exception("APK ফাইলটি পাওয়া যায়নি (HTTP ${conn.responseCode})। কিছুক্ষণ পর আবার চেষ্টা করুন।")
-                    }
                     throw Exception("সার্ভার ত্রুটি (HTTP ${conn.responseCode})")
                 }
 
@@ -1419,11 +1131,8 @@ class MainActivity : AppCompatActivity() {
 
                 input = conn.inputStream
                 output = FileOutputStream(tempFile)
-                val buffer = ByteArray(16384)
+                val buffer = ByteArray(8192)
                 var downloaded = 0L
-                var firstByte0: Byte = 0
-                var firstByte1: Byte = 0
-                var headerCaptured = false
                 var lastEmitTime = System.currentTimeMillis()
                 var lastSpeedCheckTime = lastEmitTime
                 var bytesSinceLastSpeed = 0L
@@ -1434,17 +1143,12 @@ class MainActivity : AppCompatActivity() {
                     }
                     val read = input.read(buffer)
                     if (read == -1) break
-                    if (!headerCaptured && read >= 2) {
-                        firstByte0 = buffer[0]
-                        firstByte1 = buffer[1]
-                        headerCaptured = true
-                    }
                     output.write(buffer, 0, read)
                     downloaded += read
                     bytesSinceLastSpeed += read
 
                     val now = System.currentTimeMillis()
-                    if (now - lastEmitTime >= 220L) {
+                    if (now - lastEmitTime >= 250L) {
                         val elapsedSec = ((now - lastSpeedCheckTime).coerceAtLeast(1L)) / 1000.0
                         dlSpeedBps = (bytesSinceLastSpeed / elapsedSec).toLong()
                         lastSpeedCheckTime = now
@@ -1453,7 +1157,6 @@ class MainActivity : AppCompatActivity() {
                         dlBytes = downloaded
                         dlPercent = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 99) else 0
                         emitDownloadProgressToWeb()
-                        updateDownloadSystemNotification(versionName, dlPercent, total <= 0L, completed = false)
                         lastEmitTime = now
                     }
                 }
@@ -1471,19 +1174,7 @@ class MainActivity : AppCompatActivity() {
                     dlStatus = "cancelled"
                     dlSpeedBps = 0L
                     emitDownloadProgressToWeb()
-                    updateDownloadSystemNotification(versionName, 0, false, completed = true)
                     return@Thread
-                }
-
-                // Verify APK/ZIP magic header ('P' = 0x50, 'K' = 0x4B) + Android package integrity
-                if (headerCaptured && (firstByte0 != 0x50.toByte() || firstByte1 != 0x4B.toByte())) {
-                    if (tempFile.exists()) tempFile.delete()
-                    throw Exception("লিঙ্কটি সরাসরি APK ফাইল নয় (HTML পেজ এসেছে)।")
-                }
-
-                if (!isApkPackageValid(tempFile)) {
-                    if (tempFile.exists()) tempFile.delete()
-                    throw Exception("ডাউনলোডকৃত APK ফাইলটি অসম্পূর্ণ হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।")
                 }
 
                 if (targetFile.exists()) targetFile.delete()
@@ -1501,7 +1192,6 @@ class MainActivity : AppCompatActivity() {
                 dlStatus = "completed"
                 dlError = ""
                 emitDownloadProgressToWeb()
-                updateDownloadSystemNotification(versionName, 100, false, completed = true)
 
                 runOnUiThread {
                     installDownloadedApk(targetFile)
@@ -1512,7 +1202,6 @@ class MainActivity : AppCompatActivity() {
                 dlSpeedBps = 0L
                 dlError = ""
                 emitDownloadProgressToWeb()
-                updateDownloadSystemNotification(versionName, 0, false, completed = true)
             } catch (e: Exception) {
                 Log.e("VoterApp", "In-app APK download failed", e)
                 try { tempFile.delete() } catch (ignored: Exception) {}
@@ -1520,7 +1209,6 @@ class MainActivity : AppCompatActivity() {
                 dlSpeedBps = 0L
                 dlError = e.message ?: "ডাউনলোড ব্যর্থ হয়েছে। ইন্টারনেট পরীক্ষা করে পুনরায় চেষ্টা করুন।"
                 emitDownloadProgressToWeb()
-                updateDownloadSystemNotification(versionName, 0, false, completed = true)
             } finally {
                 try { output?.close() } catch (ignored: Exception) {}
                 try { input?.close() } catch (ignored: Exception) {}
@@ -1540,46 +1228,33 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openUnknownAppInstallSettings(pendingFile: File? = null) {
-        if (pendingFile != null) {
-            awaitingInstallPermissionFile = pendingFile
-        }
+    private fun openUnknownAppInstallSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 val intent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:$packageName")
-                )
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
                 Toast.makeText(
                     this,
-                    "সরাসরি আপডেট করতে 'Allow from this source' চালু করে ব্যাক (Back) চাপুন — অটো ইন্সটল শুরু হবে!",
+                    "এই অ্যাপ থেকে সরাসরি আপডেট করতে 'Allow from this source' চালু করুন।",
                     Toast.LENGTH_LONG
                 ).show()
-                installPermissionLauncher.launch(intent)
             } catch (e: Exception) {
-                Log.w("VoterApp", "Could not launch unknown app sources via launcher, trying fallback", e)
-                try {
-                    val fallbackIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    startActivity(fallbackIntent)
-                } catch (ignored: Exception) {}
+                Log.w("VoterApp", "Could not open unknown app sources settings", e)
             }
         }
     }
 
     private fun installDownloadedApk(apkFile: File) {
         try {
-            if (!apkFile.exists()) {
-                Toast.makeText(this, "APK ফাইলটি পাওয়া যায়নি, পুনরায় ডাউনলোড করুন।", Toast.LENGTH_SHORT).show()
-                return
-            }
             if (!canInstallUnknownApps()) {
-                openUnknownAppInstallSettings(apkFile)
+                openUnknownAppInstallSettings()
                 return
             }
-
-            awaitingInstallPermissionFile = null
 
             val apkUri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 FileProvider.getUriForFile(
@@ -1593,9 +1268,6 @@ class MainActivity : AppCompatActivity() {
 
             val installIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(apkUri, "application/vnd.android.package-archive")
-                clipData = ClipData.newRawUri("", apkUri)
-                putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-                putExtra(Intent.EXTRA_RETURN_RESULT, true)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -1604,7 +1276,7 @@ class MainActivity : AppCompatActivity() {
             Log.e("VoterApp", "Failed to launch APK installer", e)
             Toast.makeText(
                 this,
-                "ইন্সটলার চালু করা যায়নি: ${e.message ?: "পুনরায় চেষ্টা করুন"}",
+                "ডাউনলোড সম্পন্ন হয়েছে! ফাইল ম্যানেজারের Download ফোল্ডার থেকে ইন্সটল করুন।",
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -1719,23 +1391,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun checkLatestReleaseNative(repoSlug: String) {
-            checkLatestReleaseNativeAsync(repoSlug)
-        }
-
-        @JavascriptInterface
         fun showUpdateNotification(versionName: String, apkUrl: String) {
             postUpdateSystemNotification(versionName, apkUrl)
         }
 
         @JavascriptInterface
         fun downloadAndInstallApk(apkUrl: String, versionName: String) {
-            downloadApkAndPromptInstall(apkUrl, versionName, forceRedownload = false)
-        }
-
-        @JavascriptInterface
-        fun forceRedownloadAndInstallApk(apkUrl: String, versionName: String) {
-            downloadApkAndPromptInstall(apkUrl, versionName, forceRedownload = true)
+            downloadApkAndPromptInstall(apkUrl, versionName)
         }
 
         @JavascriptInterface
@@ -1758,8 +1420,8 @@ class MainActivity : AppCompatActivity() {
             val target = resolveApkFileForVersion(versionName)
             val fallback = pendingApkFile
             val fileToInstall = when {
-                isApkPackageValid(target) -> target
-                fallback != null && isApkPackageValid(fallback) -> fallback
+                target.exists() && target.length() > 100_000L -> target
+                fallback != null && fallback.exists() && fallback.length() > 100_000L -> fallback
                 else -> null
             } ?: return false
 
@@ -1777,97 +1439,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openInstallPermissionSettings() {
             runOnUiThread {
-                openUnknownAppInstallSettings(pendingApkFile)
-            }
-        }
-
-        @JavascriptInterface
-        fun openExternalUrl(url: String) {
-            runOnUiThread {
-                try {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    startActivity(intent)
-                } catch (e: Exception) {
-                    Log.e("VoterApp", "openExternalUrl error: $url", e)
-                    Toast.makeText(context, "লিংকটি ওপেন করা যায়নি", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun shareText(title: String, text: String) {
-            runOnUiThread {
-                try {
-                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, title)
-                        putExtra(Intent.EXTRA_TEXT, text)
-                    }
-                    startActivity(Intent.createChooser(sendIntent, title))
-                } catch (e: Exception) {
-                    Log.e("VoterApp", "shareText error", e)
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun startVoiceRecognition(lang: String) {
-            runOnUiThread {
-                try {
-                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang.isNotBlank()) lang else "bn-BD")
-                        putExtra(RecognizerIntent.EXTRA_PROMPT, "ভোটারের নাম, পিতা বা ক্রমিক বলুন...")
-                    }
-                    voiceRecognitionLauncher.launch(intent)
-                } catch (e: Exception) {
-                    Log.e("VoterApp", "startVoiceRecognition error", e)
-                    val errPayload = JSONObject().put("message", "এই ফোনে গুগল ভয়েস সার্চ পাওয়া যায়নি").toString()
-                    val quotedErr = JSONObject.quote(errPayload)
-                    webView.evaluateJavascript(
-                        "window.dispatchEvent(new CustomEvent('voter_native_voice_error', { detail: JSON.parse($quotedErr) }));",
-                        null
-                    )
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun saveBase64File(base64Data: String, fileName: String, mimeType: String): Boolean {
-            return try {
-                val bytes = Base64.decode(base64Data, Base64.DEFAULT)
-                val safeName = fileName.replace(Regex("[^\\u0980-\\u09FFa-zA-Z0-9._-]"), "_").ifBlank { "export.dat" }
-                val cleanMime = mimeType.substringBefore(";").ifBlank { "application/octet-stream" }
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                        put(MediaStore.Downloads.MIME_TYPE, cleanMime)
-                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                    }
-                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    if (uri != null) {
-                        contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                        runOnUiThread {
-                            Toast.makeText(context, "ডাউনলোড ফোল্ডারে সেভ হয়েছে: $safeName", Toast.LENGTH_LONG).show()
-                        }
-                        return true
-                    }
-                }
-
-                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
-                if (!dir.exists()) dir.mkdirs()
-                val outFile = File(dir, safeName)
-                FileOutputStream(outFile).use { it.write(bytes) }
-                runOnUiThread {
-                    Toast.makeText(context, "ফাইল সেভ হয়েছে: $safeName", Toast.LENGTH_LONG).show()
-                }
-                true
-            } catch (e: Exception) {
-                Log.e("VoterApp", "saveBase64File error", e)
-                false
+                openUnknownAppInstallSettings()
             }
         }
     }

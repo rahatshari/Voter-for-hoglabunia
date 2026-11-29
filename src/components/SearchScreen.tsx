@@ -1,290 +1,96 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Voter, AppSearchFilters, AppSettings } from '../types';
 import {
-  ArrowLeft,
-  ArrowUp,
-  ArrowUpDown,
-  Award,
-  BarChart3,
-  Bookmark,
-  Briefcase,
-  Calendar,
-  Check,
-  CheckCircle2,
-  Clock,
-  CreditCard,
-  Download,
-  Hash,
-  Heart,
-  History,
-  LayoutGrid,
-  List,
-  LogOut,
-  MapPin,
-  Mic,
-  MicOff,
-  MoreVertical,
-  Printer,
-  Search,
-  Sparkles,
-  Trash2,
-  User,
-  Users,
-  X,
-} from 'lucide-react';
-import {
-  AgeGroupFilter,
-  AppSearchFilters,
-  AppSettings,
-  CampaignStatusFilter,
-  SearchFieldMode,
-  Voter,
-  VoterAnnotation,
-  VoterSortOption,
-} from '../types';
-import {
-  calculateAge,
+  normalizeBengaliText,
+  convertToEnglishNumbers,
   convertToBengaliNumbers,
   formatDobInput,
+  calculateAge,
   isMigrated,
 } from '../lib/bengaliUtils';
 import {
-  addToSlipQueue,
-  clearSlipQueue,
   getSlipQueue,
-  getVoterUniqueKey,
-  isVoterInSlipQueue,
   toggleVoterInSlipQueue,
+  clearSlipQueue,
+  isVoterInSlipQueue,
+  addToSlipQueue,
 } from '../lib/voterSlipUtils';
-import {
-  addRecentSearch,
-  clearRecentSearches,
-  downloadVotersCsv,
-  filterAndSortVoters,
-  formatVoterShareText,
-  getRecentSearches,
-  hasActiveSearchCriteria,
-  toggleVoterStarred,
-  toggleVoterSupporter,
-  toggleVoterVoted,
-} from '../lib/voterTrackerStore';
-import { useLockBodyScroll } from '../lib/useLockBodyScroll';
-import { VillageDropdownMenu, VillageMenuOption } from './VillageDropdownMenu';
 import { VoterCard } from './VoterCard';
-import { VoterDetailTab } from './VoterDetailSheet';
 
 interface SearchScreenProps {
   villageTitle: string;
   villageKey: string;
   voters: Voter[];
-  villageNames?: string[];
-  villageOptions?: VillageMenuOption[];
-  onSwitchVillage?: (villageKey: string) => void;
-  allowSlipPrint?: boolean;
-  annotationsMap?: Record<string, VoterAnnotation>;
-  onAnnotationsChanged?: () => void;
-  onOpenVoterDetail?: (voter: Voter, tab?: VoterDetailTab) => void;
   initialSearch?: AppSearchFilters;
   initialSettings?: AppSettings;
   onBack: () => void;
-  onOpenAnalytics?: (village?: string) => void;
   onOpenSlipModal?: (voter?: Voter | null) => void;
-  onLogoutClick: () => void;
   showToast: (msg: string) => void;
   onStateChange?: (search: AppSearchFilters, settings: AppSettings) => void;
 }
 
 const RENDER_BATCH_SIZE = 40;
 
-interface SearchFieldMeta {
-  id: SearchFieldMode;
-  label: string;
-  placeholder: string;
-  hint?: string;
-  icon: React.FC<{ className?: string }>;
-}
-
-export const SEARCH_FIELD_MODES: SearchFieldMeta[] = [
-  {
-    id: 'name',
-    label: 'নাম',
-    placeholder: 'ভোটারের নাম লিখুন...',
-    icon: User,
-  },
-  {
-    id: 'serial',
-    label: 'ক্রমিক নং',
-    placeholder: 'ক্রমিক নং লিখুন (যেমন: ১, ২০ বা ১-৫০)...',
-    hint: 'সঠিক ক্রমিক ম্যাচ সক্রিয়: ১ লিখলে শুধুই ১ নং ক্রমিক আসবে (১০ বা ১০০ আসবে না)',
-    icon: Hash,
-  },
-  {
-    id: 'father',
-    label: 'পিতার নাম',
-    placeholder: 'পিতা বা স্বামীর নাম লিখুন...',
-    icon: User,
-  },
-  {
-    id: 'mother',
-    label: 'মাতার নাম',
-    placeholder: 'মাতার নাম লিখুন...',
-    icon: User,
-  },
-  {
-    id: 'voterId',
-    label: 'ভোটার নং',
-    placeholder: 'ভোটার আইডি / এনআইডি নম্বর লিখুন...',
-    icon: CreditCard,
-  },
-  {
-    id: 'dob',
-    label: 'জন্ম তারিখ',
-    placeholder: 'জন্ম তারিখ লিখুন (যেমন: ২৩/০২/২০০১)...',
-    icon: Calendar,
-  },
-  {
-    id: 'profession',
-    label: 'পেশা',
-    placeholder: 'পেশা লিখুন বা নিচের তালিকা থেকে বেছে নিন...',
-    icon: Briefcase,
-  },
-  {
-    id: 'address',
-    label: 'ঠিকানা',
-    placeholder: 'বাড়ি বা ঠিকানার অংশ লিখুন...',
-    icon: MapPin,
-  },
-];
-
-function normalizeInitialSearch(init?: AppSearchFilters): AppSearchFilters {
-  const base: AppSearchFilters = {
-    searchField: 'name',
-    query: '',
-    omni: '',
-    serial: '',
-    name: '',
-    father: '',
-    mother: '',
-    dob: '',
-    voterId: '',
-    address: '',
-    profession: '',
-    gender: '',
-    ageGroup: '',
-    campaignFilter: '',
-    sortBy: 'serial_asc',
-  };
-  if (!init) return base;
-
-  let searchField: SearchFieldMode = init.searchField || 'name';
-  let query = init.query ?? '';
-
-  if (!query) {
-    if (init.serial?.trim()) {
-      searchField = 'serial';
-      query = init.serial.trim();
-    } else if (init.name?.trim()) {
-      searchField = 'name';
-      query = init.name.trim();
-    } else if (init.father?.trim()) {
-      searchField = 'father';
-      query = init.father.trim();
-    } else if (init.mother?.trim()) {
-      searchField = 'mother';
-      query = init.mother.trim();
-    } else if (init.voterId?.trim()) {
-      searchField = 'voterId';
-      query = init.voterId.trim();
-    } else if (init.dob?.trim()) {
-      searchField = 'dob';
-      query = init.dob.trim();
-    } else if (init.profession?.trim()) {
-      searchField = 'profession';
-      query = init.profession.trim();
-    } else if (init.address?.trim()) {
-      searchField = 'address';
-      query = init.address.trim();
-    } else if (init.omni?.trim()) {
-      query = init.omni.trim();
-    }
-  }
-
-  return {
-    ...base,
-    gender: init.gender || '',
-    ageGroup: init.ageGroup || '',
-    campaignFilter: init.campaignFilter || '',
-    sortBy: init.sortBy || 'serial_asc',
-    searchField,
-    query,
-  };
-}
-
 export const SearchScreen: React.FC<SearchScreenProps> = ({
   villageTitle,
   villageKey,
   voters,
-  villageNames = [],
-  villageOptions,
-  onSwitchVillage,
-  allowSlipPrint = true,
-  annotationsMap = {},
-  onAnnotationsChanged,
-  onOpenVoterDetail,
   initialSearch,
   initialSettings,
   onBack,
-  onOpenAnalytics,
   onOpenSlipModal,
-  onLogoutClick,
   showToast,
   onStateChange,
 }) => {
-  const [showMoreMenu, setShowMoreMenu] = useState(false);
-  const [showSortMenu, setShowSortMenu] = useState(false);
-  const [isListening, setIsListening] = useState(false);
-  const [showScrollTop, setShowScrollTop] = useState(false);
-  const [recentSearches, setRecentSearches] = useState<string[]>(() => getRecentSearches());
+  const [showSettings, setShowSettings] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(
+    initialSettings || { fullList: false, stats: false, migrated: false }
+  );
 
-  useLockBodyScroll(showMoreMenu || showSortMenu);
-
-  const [settings, setSettings] = useState<AppSettings>(() => ({
-    fullList: initialSettings?.fullList ?? false,
-    stats: initialSettings?.stats ?? false,
-    migrated: initialSettings?.migrated ?? false,
-    viewMode: initialSettings?.viewMode ?? 'card',
-  }));
-
-  const [search, setSearch] = useState<AppSearchFilters>(() =>
-    normalizeInitialSearch(initialSearch)
+  const [search, setSearch] = useState<AppSearchFilters>(
+    initialSearch || {
+      serial: '',
+      name: '',
+      father: '',
+      mother: '',
+      dob: '',
+      profession: '',
+      gender: '',
+    }
   );
 
   const [slipQueue, setSlipQueue] = useState<Voter[]>(() => getSlipQueue());
   const [renderedCount, setRenderedCount] = useState(RENDER_BATCH_SIZE);
   const observerRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const activeField: SearchFieldMode = search.searchField || 'name';
-  const activeFieldMeta =
-    SEARCH_FIELD_MODES.find((m) => m.id === activeField) || SEARCH_FIELD_MODES[0];
-
+  // Sync slip queue on focus or interval so modal changes reflect here
   useEffect(() => {
     const syncQueue = () => setSlipQueue(getSlipQueue());
     window.addEventListener('focus', syncQueue);
-    window.addEventListener('slip-queue-updated', syncQueue);
+    const interval = setInterval(syncQueue, 1500);
     return () => {
       window.removeEventListener('focus', syncQueue);
-      window.removeEventListener('slip-queue-updated', syncQueue);
+      clearInterval(interval);
     };
   }, []);
 
-  useEffect(() => {
-    const onScroll = () => {
-      setShowScrollTop(window.scrollY > 450);
-    };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
+  const handleToggleQueue = (voter: Voter) => {
+    const res = toggleVoterInSlipQueue(voter);
+    setSlipQueue(res.queue);
+    if (res.added) {
+      showToast(`👨‍👩‍👧‍👦 "${voter.name}" একসাথে প্রিন্ট লিস্টে যুক্ত হয়েছে (${convertToBengaliNumbers(res.queue.length)} জন)`);
+    } else {
+      showToast(`🗑️ "${voter.name}" লিস্ট থেকে সরানো হয়েছে`);
+    }
+  };
 
+  const handleClearQueue = () => {
+    clearSlipQueue();
+    setSlipQueue([]);
+    showToast('🗑️ একসাথে প্রিন্ট লিস্ট খালি করা হয়েছে');
+  };
+
+  // Sync state changes with parent / localStorage
   useEffect(() => {
     if (onStateChange) {
       onStateChange(search, settings);
@@ -300,14 +106,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     [voters]
   );
 
-  const computedVillageOptions: VillageMenuOption[] = useMemo(() => {
-    if (villageOptions && villageOptions.length > 0) return villageOptions;
-    return [
-      { key: 'all', label: 'সকল গ্রাম (ইউনিয়ন)' },
-      ...villageNames.map((vn) => ({ key: vn, label: vn })),
-    ];
-  }, [villageOptions, villageNames]);
-
+  // Unique professions for this village/set of voters
   const professionStats = useMemo(() => {
     const activeData = voters.filter((v) =>
       v._isMigrated !== undefined ? !v._isMigrated : !isMigrated(v)
@@ -324,158 +123,143 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   const uniqueProfessions = useMemo(() => {
     return Object.keys(professionStats)
       .filter((p) => p !== 'পেশা দেওয়া নেই')
-      .sort((a, b) => a.localeCompare(b, 'bn'));
+      .sort();
   }, [professionStats]);
 
-  const filteredVoters = useMemo(
-    () => filterAndSortVoters(voters, search, settings, annotationsMap),
-    [voters, search, settings, annotationsMap]
-  );
+  // Filtered voters calculation
+  const filteredVoters = useMemo(() => {
+    const qSerial = convertToEnglishNumbers(search.serial.trim());
+    const qName = normalizeBengaliText(search.name.trim().toLowerCase());
+    const qFather = normalizeBengaliText(search.father.trim().toLowerCase());
+    const qMother = normalizeBengaliText(search.mother.trim().toLowerCase());
+    const qDob = convertToEnglishNumbers(search.dob.trim());
+    const qProf = search.profession.trim();
+    const qGender = search.gender.trim();
 
+    const isSearchEmpty = !qSerial && !qName && !qFather && !qMother && !qDob && !qProf && !qGender;
+
+    if (isSearchEmpty) {
+      if (settings.migrated) {
+        return voters.filter((v) =>
+          v._isMigrated !== undefined ? v._isMigrated : isMigrated(v)
+        );
+      }
+      if (settings.fullList) {
+        return voters.filter((v) =>
+          v._isMigrated !== undefined ? !v._isMigrated : !isMigrated(v)
+        );
+      }
+      return [];
+    }
+
+    return voters.filter((voter) => {
+      const vMig = voter._isMigrated !== undefined ? voter._isMigrated : isMigrated(voter);
+
+      if (settings.migrated && !vMig) return false;
+      if (!settings.migrated && vMig) return false;
+
+      if (qSerial) {
+        const vSerial = voter._normSerial ?? convertToEnglishNumbers(voter.serialNo || '');
+        if (!vSerial.includes(qSerial)) return false;
+      }
+      if (qName) {
+        const rawSearchText = (voter.name || '').toLowerCase();
+        const vName = voter._normName ?? normalizeBengaliText(rawSearchText);
+        if (!vName.includes(qName)) return false;
+      }
+      if (qFather) {
+        const vFather =
+          voter._normFather ?? normalizeBengaliText((voter.fatherName || '').toLowerCase());
+        if (!vFather.includes(qFather)) return false;
+      }
+      if (qMother) {
+        const vMother =
+          voter._normMother ?? normalizeBengaliText((voter.motherName || '').toLowerCase());
+        if (!vMother.includes(qMother)) return false;
+      }
+      if (qDob) {
+        const vDob = voter._normDob ?? convertToEnglishNumbers(voter.dob || '');
+        if (!vDob.includes(qDob)) return false;
+      }
+      if (qProf) {
+        const vProf = (voter._profession || voter.profession || '').trim();
+        if (vProf !== qProf) return false;
+      }
+      if (qGender) {
+        const vGender = (voter._gender || voter.gender || '').trim();
+        if (vGender !== qGender) return false;
+      }
+
+      return true;
+    });
+  }, [voters, search, settings]);
+
+  // Reset rendered count when filtered list changes
   useEffect(() => {
     setRenderedCount(RENDER_BATCH_SIZE);
   }, [filteredVoters]);
 
-  // Save debounced recent search query
-  useEffect(() => {
-    const term = (search.query || '').trim();
-    if (term.length < 2) return;
-    const t = setTimeout(() => {
-      setRecentSearches(addRecentSearch(term));
-    }, 1200);
-    return () => clearTimeout(t);
-  }, [search.query]);
-
-  // Infinite scroll observer
+  // Infinite scroll observer for load more
   useEffect(() => {
     if (!observerRef.current || renderedCount >= filteredVoters.length) return;
+
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0].isIntersecting) {
           setRenderedCount((prev) => Math.min(prev + RENDER_BATCH_SIZE, filteredVoters.length));
         }
       },
-      { rootMargin: '320px' }
+      { rootMargin: '300px' }
     );
+
     observer.observe(observerRef.current);
     return () => observer.disconnect();
   }, [renderedCount, filteredVoters.length]);
 
-  const displayedVoters = useMemo(
-    () => filteredVoters.slice(0, renderedCount),
-    [filteredVoters, renderedCount]
-  );
+  const displayedVoters = useMemo(() => {
+    return filteredVoters.slice(0, renderedCount);
+  }, [filteredVoters, renderedCount]);
 
-  const handleSelectSearchField = (mode: SearchFieldMode) => {
-    setSearch((prev) => {
-      let nextQuery = prev.query || '';
-      if (mode === 'dob' && nextQuery) {
-        nextQuery = formatDobInput(nextQuery);
-      }
-      return {
-        ...prev,
-        searchField: mode,
-        query: nextQuery,
-        omni: '',
-        serial: '',
-        name: '',
-        father: '',
-        mother: '',
-        dob: '',
-        voterId: '',
-        address: '',
-        profession: '',
-      };
-    });
-    setTimeout(() => inputRef.current?.focus(), 40);
+  const handleDobChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const formatted = formatDobInput(e.target.value);
+    setSearch((prev) => ({ ...prev, dob: formatted }));
   };
 
-  const handleQueryInputChange = (rawVal: string) => {
-    const val = activeField === 'dob' ? formatDobInput(rawVal) : rawVal;
-    setSearch((prev) => ({
-      ...prev,
-      searchField: activeField,
-      query: val,
-      omni: '',
+  const handleClear = () => {
+    setSearch({
       serial: '',
       name: '',
       father: '',
       mother: '',
       dob: '',
-      voterId: '',
-      address: '',
-      profession: '',
-    }));
-  };
-
-  const handleToggleQueue = (voter: Voter) => {
-    if (!allowSlipPrint) return;
-    const res = toggleVoterInSlipQueue(voter);
-    setSlipQueue(res.queue);
-    if (res.added) {
-      showToast(
-        `"${voter.name}" প্রিন্ট কিউতে যুক্ত হয়েছে (${convertToBengaliNumbers(res.queue.length)} জন)`
-      );
-    } else {
-      showToast(`"${voter.name}" কিউ থেকে সরানো হয়েছে`);
-    }
-  };
-
-  const handleClearQueue = () => {
-    clearSlipQueue();
-    setSlipQueue([]);
-    showToast('একসাথে প্রিন্ট কিউ খালি করা হয়েছে');
-  };
-
-  const handleClearAllFilters = () => {
-    setSearch((prev) => ({
-      searchField: prev.searchField || 'name',
-      query: '',
-      omni: '',
-      serial: '',
-      name: '',
-      father: '',
-      mother: '',
-      dob: '',
-      voterId: '',
-      address: '',
       profession: '',
       gender: '',
-      ageGroup: '',
-      campaignFilter: '',
-      sortBy: 'serial_asc',
-    }));
-  };
-
-  const handleVoiceSearch = () => {
-    import('../lib/nativeBridge').then(({ startBengaliVoiceInput }) => {
-      startBengaliVoiceInput({
-        onStart: () => setIsListening(true),
-        onEnd: () => setIsListening(false),
-        onResult: (transcript) => {
-          handleQueryInputChange(transcript);
-          setRecentSearches(addRecentSearch(transcript));
-        },
-        onError: (msg) => {
-          setIsListening(false);
-          showToast(msg);
-        },
-      });
     });
   };
 
-  const copyToClipboard = (txt: string, successMsg: string) => {
+  const handleCopy = (voter: Voter) => {
+    const ageText = calculateAge(voter.dob) ? ` ${calculateAge(voter.dob)}` : '';
+    const villageText = voter.villageName ? `\nগ্রাম: ${voter.villageName}` : '';
+    const statusText = isMigrated(voter) ? `\nস্ট্যাটাস: স্থানান্তরিত/কর্তিত` : '';
+    const textToCopy = `ক্রমিক নং: ${voter.serialNo || '-'}\nনাম: ${voter.name || '-'} (${
+      voter.gender || '-'
+    })\nজন্ম তারিখ: ${voter.dob || '-'}${ageText}\nপিতার নাম: ${voter.fatherName || '-'}\nমাতার নাম: ${
+      voter.motherName || '-'
+    }\nপেশা: ${voter.profession || '-'}\nভোটার নং: ${
+      voter.voterId || '-'
+    }${villageText}${statusText}\nঠিকানা: ${voter.address || '-'}`;
+
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard
-        .writeText(txt)
-        .then(() => showToast(successMsg))
-        .catch(() => fallbackCopy(txt, successMsg));
+        .writeText(textToCopy)
+        .then(() => showToast('✅ তথ্য কপি হয়েছে!'))
+        .catch(() => fallbackCopy(textToCopy));
     } else {
-      fallbackCopy(txt, successMsg);
+      fallbackCopy(textToCopy);
     }
   };
 
-  const fallbackCopy = (text: string, successMsg: string) => {
+  const fallbackCopy = (text: string) => {
     const textArea = document.createElement('textarea');
     textArea.value = text;
     textArea.style.position = 'fixed';
@@ -484,41 +268,67 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     textArea.select();
     try {
       document.execCommand('copy')
-        ? showToast(successMsg)
+        ? showToast('✅ তথ্য কপি হয়েছে!')
         : showToast('কপি করা সম্ভব হয়নি!');
-    } catch {
+    } catch (err) {
       showToast('কপি সাপোর্ট করছে না!');
     }
     document.body.removeChild(textArea);
   };
 
-  const handleCopy = (voter: Voter) => {
-    copyToClipboard(formatVoterShareText(voter), 'ভোটার তথ্য কপি হয়েছে!');
-  };
-
-  const handleCopyVoterId = (voterId: string) => {
-    copyToClipboard(voterId, `ভোটার নং (${voterId}) কপি হয়েছে!`);
-  };
-
   const handlePrint = (voter: Voter) => {
-    if (!allowSlipPrint) {
-      showToast('ভোটার স্লিপ প্রিন্ট অপশনটি বর্তমানে অ্যাডমিন কর্তৃক বন্ধ রয়েছে।');
-      return;
-    }
     if (onOpenSlipModal) {
       onOpenSlipModal(voter);
       return;
     }
+
     const ageText = calculateAge(voter.dob) ? ` <b>${calculateAge(voter.dob)}</b>` : '';
-    const printHTML = `<!DOCTYPE html><html lang="bn"><head><meta charset="UTF-8"><title>প্রিন্ট - ${
-      voter.name || 'Voter'
-    }</title><style>body{font-family:'Noto Sans Bengali',sans-serif;padding:20px}.print-card{border:2px solid #1e293b;border-radius:12px;padding:20px;max-width:400px;margin:auto}table{width:100%;border-collapse:collapse}td{padding:8px 0;border-bottom:1px dashed #cbd5e1}</style></head><body><div class="print-card"><h3>ভোটার তথ্য</h3><table><tr><td>ক্রমিক:</td><td><b>${
-      voter.serialNo || '-'
-    }</b></td></tr><tr><td>নাম:</td><td><b>${voter.name || '-'}</b></td></tr><tr><td>জন্ম:</td><td>${
-      voter.dob || '-'
-    }${ageText}</td></tr><tr><td>পিতা:</td><td>${voter.fatherName || '-'}</td></tr><tr><td>ভোটার নং:</td><td><b>${
-      voter.voterId || '-'
-    }</b></td></tr></table></div><script>window.onload=function(){window.print();}<\/script></body></html>`;
+    const villageRow = voter.villageName
+      ? `<tr><td class="label">গ্রাম:</td><td><b>${voter.villageName}</b></td></tr>`
+      : '';
+    const statusRow = isMigrated(voter)
+      ? `<tr><td class="label">স্ট্যাটাস:</td><td style="color:red;"><b>স্থানান্তরিত/কর্তিত</b></td></tr>`
+      : '';
+
+    const printHTML = `
+      <!DOCTYPE html>
+      <html lang="bn">
+      <head>
+          <meta charset="UTF-8">
+          <title>প্রিন্ট - ${voter.name || 'Voter'}</title>
+          <style>
+              body { font-family: 'Noto Sans Bengali', system-ui, sans-serif; padding: 20px; color: #000; background: #fff; }
+              .print-card { border: 2px solid #1e293b; border-radius: 12px; padding: 20px; max-width: 400px; margin: auto; }
+              h3 { text-align: center; border-bottom: 2px solid #1e293b; padding-bottom: 10px; margin-top: 0; }
+              table { width: 100%; border-collapse: collapse; font-size: 15px; margin-top: 15px; }
+              td { padding: 8px 0; border-bottom: 1px dashed #cbd5e1; }
+              tr:last-child td { border-bottom: none; }
+              .label { font-weight: bold; width: 120px; color: #475569; }
+          </style>
+      </head>
+      <body>
+          <div class="print-card">
+              <h3>ভোটার তথ্য</h3>
+              <table>
+                  ${villageRow}
+                  ${statusRow}
+                  <tr><td class="label">ক্রমিক নং:</td><td><b>${voter.serialNo || '-'}</b></td></tr>
+                  <tr><td class="label">নাম:</td><td><b>${voter.name || '-'}</b> (${voter.gender || '-'})</td></tr>
+                  <tr><td class="label">জন্ম তারিখ:</td><td>${voter.dob || '-'}${ageText}</td></tr>
+                  <tr><td class="label">পিতার নাম:</td><td>${voter.fatherName || '-'}</td></tr>
+                  <tr><td class="label">মাতার নাম:</td><td>${voter.motherName || '-'}</td></tr>
+                  <tr><td class="label">পেশা:</td><td>${voter.profession || '-'}</td></tr>
+                  <tr><td class="label">ভোটার নং:</td><td><b>${voter.voterId || '-'}</b></td></tr>
+                  <tr><td class="label">ঠিকানা:</td><td>${voter.address || '-'}</td></tr>
+              </table>
+          </div>
+          <script>
+              window.onload = function() { window.print(); }
+          <\/script>
+      </body>
+      </html>
+    `;
+
     let printIframe = document.getElementById('printIframe') as HTMLIFrameElement;
     if (!printIframe) {
       printIframe = document.createElement('iframe');
@@ -534,651 +344,274 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       iframeDoc.open();
       iframeDoc.write(printHTML);
       iframeDoc.close();
+      showToast('🖨️ প্রিন্ট পেজ লোড হচ্ছে...');
     }
   };
 
-  const toggleGenderChip = (g: string) => {
-    setSearch((prev) => ({
-      ...prev,
-      gender: prev.gender === g ? '' : g,
-    }));
-    if (!hasActiveSearchCriteria({ ...search, gender: g }, settings)) {
-      setSettings((s) => ({ ...s, fullList: true }));
-    }
-  };
-
-  const toggleAgeChip = (ag: AgeGroupFilter) => {
-    setSearch((prev) => ({
-      ...prev,
-      ageGroup: prev.ageGroup === ag ? '' : ag,
-    }));
-  };
-
-  const toggleCampaignChip = (cf: CampaignStatusFilter) => {
-    setSearch((prev) => ({
-      ...prev,
-      campaignFilter: prev.campaignFilter === cf ? '' : cf,
-    }));
-  };
-
-  const isCriteriaActive = hasActiveSearchCriteria(search, settings);
-  const ActiveFieldIcon = activeFieldMeta.icon;
-
-  const sortLabels: Record<VoterSortOption, string> = {
-    serial_asc: 'ক্রমিক (১→৯)',
-    serial_desc: 'ক্রমিক (৯→১)',
-    name_asc: 'নাম (অ→হ)',
-    age_asc: 'কম বয়স আগে',
-    age_desc: 'বেশি বয়স আগে',
-  };
+  const isSearchEmpty =
+    !search.name &&
+    !search.father &&
+    !search.mother &&
+    !search.dob &&
+    !search.profession &&
+    !search.gender;
 
   return (
-    <div className="space-y-3.5 animate-slide-down pb-12">
-      {/* 1. Material Design 3 Top Search Header Card */}
-      <div className="m3-card-elevated p-3.5 sm:p-5 space-y-3">
-        {/* Row 1: Back, Compact Village Selector Popup, Counts, View Mode & More Menu */}
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={onBack}
-              className="m3-icon-btn-tonal shrink-0"
-              title="হোমে ফিরুন"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-
-            <div className="min-w-0 flex items-center gap-2 flex-wrap">
-              {onSwitchVillage && computedVillageOptions.length > 1 ? (
-                <VillageDropdownMenu
-                  selectedKey={villageKey}
-                  options={computedVillageOptions}
-                  onSelect={(vk) => onSwitchVillage(vk)}
-                />
-              ) : (
-                <h2 className="text-base sm:text-lg font-black truncate">
-                  {villageTitle}
-                </h2>
-              )}
-
-              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full m3-tonal-container">
-                সক্রিয়: {convertToBengaliNumbers(totalActive)}
-              </span>
-              {totalMigrated > 0 && (
-                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[var(--md-error-container)] text-[var(--md-on-error-container)]">
-                  কর্তিত: {convertToBengaliNumbers(totalMigrated)}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Right Toolbar */}
-          <div className="flex items-center gap-1.5 ml-auto">
-            {/* Sort Popover Button */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowSortMenu((v) => !v)}
-                className={`h-9 px-2.5 rounded-full text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer ${
-                  search.sortBy && search.sortBy !== 'serial_asc'
-                    ? 'm3-tonal-container'
-                    : 'bg-[var(--md-surface-container-high)] text-[var(--md-on-surface-variant)]'
-                }`}
-                title="সর্টিং পরিবর্তন করুন"
-              >
-                <ArrowUpDown className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">
-                  {sortLabels[search.sortBy || 'serial_asc']}
-                </span>
-              </button>
-
-              {showSortMenu && (
-                <>
-                  <div
-                    className="fixed inset-0 z-40 bg-black/15"
-                    onClick={() => setShowSortMenu(false)}
-                  />
-                  <div className="absolute right-0 top-11 w-48 m3-card-elevated rounded-2xl p-1.5 z-50 shadow-xl space-y-0.5 overscroll-contain animate-m3-scale">
-                    <div className="px-2.5 py-1 text-[10px] font-extrabold text-[var(--md-on-surface-variant)] border-b border-[var(--md-outline-variant)]/40 mb-1">
-                      সর্টিং ধরন
-                    </div>
-                    {(Object.keys(sortLabels) as VoterSortOption[]).map((opt) => {
-                      const active = (search.sortBy || 'serial_asc') === opt;
-                      return (
-                        <button
-                          key={opt}
-                          type="button"
-                          onClick={() => {
-                            setSearch((s) => ({ ...s, sortBy: opt }));
-                            setShowSortMenu(false);
-                          }}
-                          className={`w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between cursor-pointer ${
-                            active
-                              ? 'm3-tonal-container font-extrabold'
-                              : 'hover:bg-[var(--md-surface-container-high)] font-semibold'
-                          }`}
-                        >
-                          <span>{sortLabels[opt]}</span>
-                          {active && <Check className="w-3.5 h-3.5" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </>
-              )}
-            </div>
-
-            {/* Card vs Compact View Switcher */}
-            <button
-              type="button"
-              onClick={() =>
-                setSettings((s) => ({
-                  ...s,
-                  viewMode: s.viewMode === 'compact' ? 'card' : 'compact',
-                }))
-              }
-              className="m3-icon-btn-tonal"
-              title={
-                settings.viewMode === 'compact'
-                  ? 'বিস্তারিত কার্ড ভিউ দেখুন'
-                  : 'কমপ্যাক্ট লিস্ট ভিউ দেখুন'
-              }
-            >
-              {settings.viewMode === 'compact' ? (
-                <LayoutGrid className="w-[18px] h-[18px]" />
-              ) : (
-                <List className="w-[18px] h-[18px]" />
-              )}
-            </button>
-
-            {filteredVoters.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  downloadVotersCsv(filteredVoters, villageTitle || 'voters');
-                  showToast('CSV ফাইল ডাউনলোড হচ্ছে...');
-                }}
-                className="m3-icon-btn-tonal"
-                title="তালিকাটি Excel / CSV ফাইলে ডাউনলোড করুন"
-              >
-                <Download className="w-[18px] h-[18px]" />
-              </button>
-            )}
-
-            {onOpenAnalytics && (
-              <button
-                type="button"
-                onClick={() => onOpenAnalytics(villageKey)}
-                className="m3-btn-tonal h-9 px-3 text-xs hidden lg:inline-flex items-center gap-1.5"
-              >
-                <BarChart3 className="w-3.5 h-3.5" />
-                <span>অ্যানালাইসিস</span>
-              </button>
-            )}
-
-            {allowSlipPrint && onOpenSlipModal && (
-              <button
-                type="button"
-                onClick={() => onOpenSlipModal(null)}
-                className="m3-btn-filled h-9 px-3 text-xs hidden sm:inline-flex items-center gap-1.5"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>স্লিপ মেকার</span>
-              </button>
-            )}
-
-            {/* More Menu */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowMoreMenu((v) => !v)}
-                className="m3-icon-btn-tonal"
-                title="আরও অপশন"
-              >
-                <MoreVertical className="w-[18px] h-[18px]" />
-              </button>
-
-              {showMoreMenu && (
-                <>
-                  <div
-                    className="fixed inset-0 z-40 bg-black/15"
-                    onClick={() => setShowMoreMenu(false)}
-                  />
-                  <div className="absolute right-0 top-11 w-64 m3-card-elevated rounded-2xl p-2 z-50 shadow-xl space-y-1 overscroll-contain animate-m3-scale">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSettings((p) => ({ ...p, fullList: !p.fullList }));
-                        setShowMoreMenu(false);
-                      }}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-[var(--md-surface-container-high)] text-xs font-bold flex items-center justify-between cursor-pointer"
-                    >
-                      <span>সম্পূর্ণ ভোটার তালিকা দেখান</span>
-                      {settings.fullList && <Check className="w-4 h-4 text-[var(--md-primary)]" />}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSettings((p) => ({ ...p, stats: !p.stats }));
-                        setShowMoreMenu(false);
-                      }}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-[var(--md-surface-container-high)] text-xs font-bold flex items-center justify-between cursor-pointer"
-                    >
-                      <span>পেশা ভিত্তিক পরিসংখ্যান</span>
-                      {settings.stats && <Check className="w-4 h-4 text-[var(--md-primary)]" />}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSettings((p) => ({ ...p, migrated: !p.migrated }));
-                        setShowMoreMenu(false);
-                      }}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-[var(--md-error-container)]/40 text-xs font-bold text-[var(--md-error)] flex items-center justify-between cursor-pointer"
-                    >
-                      <span>কর্তিত / স্থানান্তরিত ভোটার</span>
-                      {settings.migrated && <Check className="w-4 h-4" />}
-                    </button>
-
-                    {onOpenAnalytics && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowMoreMenu(false);
-                          onOpenAnalytics(villageKey);
-                        }}
-                        className="w-full px-3 py-2.5 rounded-xl hover:bg-[var(--md-surface-container-high)] text-xs font-bold flex items-center gap-2 cursor-pointer lg:hidden"
-                      >
-                        <BarChart3 className="w-4 h-4 text-[var(--md-primary)]" />
-                        <span>গ্রামের ডাটা অ্যানালাইসিস</span>
-                      </button>
-                    )}
-
-                    <hr className="border-[var(--md-outline-variant)]/50 my-1" />
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowMoreMenu(false);
-                        onLogoutClick();
-                      }}
-                      className="w-full px-3 py-2.5 rounded-xl bg-[var(--md-error-container)]/60 hover:bg-[var(--md-error-container)] text-[var(--md-on-error-container)] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>লগআউট করুন</span>
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Row 2: Modern Single-Field Search Mode Selector */}
-        <div className="space-y-2">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-            <span className="text-[11px] font-extrabold text-[var(--md-on-surface-variant)] shrink-0 mr-0.5">
-              খুঁজুন:
-            </span>
-            {SEARCH_FIELD_MODES.map((mode) => {
-              const Icon = mode.icon;
-              const selected = activeField === mode.id;
-              return (
-                <button
-                  key={mode.id}
-                  type="button"
-                  onClick={() => handleSelectSearchField(mode.id)}
-                  className={`h-8 px-3 rounded-full text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer active:scale-95 ${
-                    selected
-                      ? 'bg-[var(--md-primary)] text-[var(--md-on-primary)] shadow-xs'
-                      : 'bg-[var(--md-surface-container-high)] text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-highest)]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{mode.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Focused Single Search Input for the Selected Mode */}
-          <div className="m3-search-bar">
-            <span className="text-[11px] font-extrabold px-2.5 py-1 rounded-full m3-tonal-container inline-flex items-center gap-1 shrink-0">
-              <ActiveFieldIcon className="w-3.5 h-3.5" />
-              <span>{activeFieldMeta.label}</span>
-            </span>
-
-            <input
-              ref={inputRef}
-              id="voter-single-field-search-input"
-              type="text"
-              inputMode={
-                activeField === 'voterId'
-                  ? 'numeric'
-                  : 'text'
-              }
-              value={search.query || ''}
-              onChange={(e) => handleQueryInputChange(e.target.value)}
-              placeholder={activeFieldMeta.placeholder}
-              className="w-full bg-transparent text-sm font-medium focus:outline-none"
-            />
-
-            {search.query && (
-              <button
-                type="button"
-                onClick={() => handleQueryInputChange('')}
-                className="m3-icon-btn !w-8 !h-8 shrink-0"
-                title="লেখা মুছুন"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleVoiceSearch}
-              className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition cursor-pointer ${
-                isListening
-                  ? 'bg-[var(--md-error)] text-[var(--md-on-error)] animate-pulse'
-                  : 'hover:bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)]'
-              }`}
-              title="বাংলা ভয়েস সার্চ"
-            >
-              {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            </button>
-          </div>
-
-          {activeFieldMeta.hint && (
-            <p className="text-[11px] font-semibold text-[var(--md-primary)] px-1">
-              ✨ {activeFieldMeta.hint}
-            </p>
-          )}
-
-          {/* Quick Profession Selector Chips when Profession mode is chosen */}
-          {activeField === 'profession' && uniqueProfessions.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-              {uniqueProfessions.map((prof) => {
-                const isProfSelected = (search.query || '').trim() === prof;
-                return (
-                  <button
-                    key={prof}
-                    type="button"
-                    onClick={() => handleQueryInputChange(isProfSelected ? '' : prof)}
-                    className={`text-[11px] font-bold px-2.5 py-1 rounded-full shrink-0 transition cursor-pointer ${
-                      isProfSelected
-                        ? 'm3-tonal-container ring-1 ring-[var(--md-primary)]'
-                        : 'bg-[var(--md-surface-container-low)] border border-[var(--md-outline-variant)]'
-                    }`}
-                  >
-                    {prof} ({convertToBengaliNumbers(professionStats[prof] || 0)})
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Row 3: Horizontal Scrollable M3 Filter Chips */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+    <div className="soft-card p-3.5 sm:p-6 pb-24 relative space-y-4">
+      {/* Search Header Row */}
+      <div className="flex justify-between items-start pb-3 mb-3 border-b border-slate-200/80 gap-2">
+        <div className="flex items-start gap-2 min-w-0 flex-1">
           <button
             type="button"
-            onClick={() => setSettings((s) => ({ ...s, fullList: !s.fullList, migrated: false }))}
-            className={`m3-chip ${settings.fullList && !settings.migrated ? 'm3-chip-selected' : ''}`}
+            onClick={onBack}
+            className="w-9 h-9 rounded-full soft-btn text-slate-700 flex items-center justify-center text-base cursor-pointer shrink-0"
+            title="পেছনে যান"
           >
-            {settings.fullList && !settings.migrated && <Check className="w-3.5 h-3.5" />}
-            <span>সম্পূর্ণ তালিকা</span>
+            ⬅️
           </button>
-
-          <button
-            type="button"
-            onClick={() => toggleGenderChip('পুরুষ')}
-            className={`m3-chip ${search.gender === 'পুরুষ' ? 'm3-chip-selected' : ''}`}
-          >
-            <span>পুরুষ</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => toggleGenderChip('মহিলা')}
-            className={`m3-chip ${search.gender === 'মহিলা' ? 'm3-chip-selected' : ''}`}
-          >
-            <span>মহিলা</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => toggleAgeChip('youth')}
-            className={`m3-chip ${search.ageGroup === 'youth' ? 'm3-chip-selected' : ''}`}
-          >
-            <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-            <span>নতুন (১৮-২৫)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => toggleAgeChip('senior')}
-            className={`m3-chip ${search.ageGroup === 'senior' ? 'm3-chip-selected' : ''}`}
-          >
-            <Award className="w-3.5 h-3.5 text-amber-600" />
-            <span>প্রবীণ (৬০+)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => toggleCampaignChip('starred')}
-            className={`m3-chip ${search.campaignFilter === 'starred' ? 'm3-chip-selected' : ''}`}
-          >
-            <Bookmark className="w-3.5 h-3.5 text-amber-500" />
-            <span>বুকমার্ক</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => toggleCampaignChip('supporter')}
-            className={`m3-chip ${search.campaignFilter === 'supporter' ? 'm3-chip-selected' : ''}`}
-          >
-            <Heart className="w-3.5 h-3.5 text-teal-600" />
-            <span>আমাদের সমর্থক</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => toggleCampaignChip('voted')}
-            className={`m3-chip ${search.campaignFilter === 'voted' ? 'm3-chip-selected' : ''}`}
-          >
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-            <span>ভোট সম্পন্ন</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              toggleCampaignChip('unvoted');
-              if (!settings.fullList) setSettings((s) => ({ ...s, fullList: true }));
+          <img
+            src="./logo.png"
+            alt="Logo"
+            className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5"
+            onError={(e) => {
+              (e.target as HTMLElement).style.display = 'none';
             }}
-            className={`m3-chip ${search.campaignFilter === 'unvoted' ? 'm3-chip-selected' : ''}`}
-          >
-            <Clock className="w-3.5 h-3.5 text-amber-600" />
-            <span>ভোট বাকি</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSettings((s) => ({ ...s, stats: !s.stats }))}
-            className={`m3-chip ${settings.stats ? 'm3-chip-selected' : ''}`}
-          >
-            <span>পেশা পরিসংখ্যান</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSettings((s) => ({ ...s, migrated: !s.migrated }))}
-            className={`m3-chip ${
-              settings.migrated
-                ? '!bg-[var(--md-error-container)] !text-[var(--md-on-error-container)] !border-transparent font-bold'
-                : ''
-            }`}
-          >
-            <span>কর্তিত ({convertToBengaliNumbers(totalMigrated)})</span>
-          </button>
-        </div>
-
-        {/* Interactive Profession Statistics Pills */}
-        {settings.stats && (
-          <div className="m3-card-filled p-3.5 space-y-2 animate-slide-down">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-extrabold text-[var(--md-primary)]">
-                পেশা ভিত্তিক পরিসংখ্যান (ট্যাপ করে ফিল্টার করুন)
+          />
+          <div className="flex flex-col min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <h2 className="text-base sm:text-lg font-bold text-slate-800">
+                {villageTitle} - তালিকা
+              </h2>
+              <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+                অরিজিনাল: {convertToBengaliNumbers(totalActive)} জন
               </span>
-              {activeField === 'profession' && search.query && (
-                <button
-                  type="button"
-                  onClick={() => handleQueryInputChange('')}
-                  className="text-[11px] font-bold text-[var(--md-error)] cursor-pointer"
-                >
-                  ফিল্টার সরান ✕
-                </button>
+              {totalMigrated > 0 ? (
+                <span className="text-[11px] font-bold text-rose-600 bg-rose-50 border border-rose-200 px-2.5 py-0.5 rounded-full">
+                  কর্তিত: {convertToBengaliNumbers(totalMigrated)} জন
+                </span>
+              ) : (
+                <span className="text-[11px] font-medium text-slate-400 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-full">
+                  কর্তিত: ০ জন
+                </span>
               )}
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {Object.entries(professionStats).map(([prof, count]) => {
-                const selectable = prof !== 'পেশা দেওয়া নেই';
-                const active = activeField === 'profession' && search.query === prof;
-                return (
-                  <button
-                    key={prof}
-                    type="button"
-                    disabled={!selectable}
-                    onClick={() => {
-                      if (!selectable) return;
-                      setSearch((s) => ({
-                        ...s,
-                        searchField: 'profession',
-                        query: active ? '' : prof,
-                      }));
-                    }}
-                    className={`text-[11px] font-bold px-2.5 py-1 rounded-full transition ${
-                      active
-                        ? 'bg-[var(--md-primary)] text-[var(--md-on-primary)] shadow-xs'
-                        : 'bg-[var(--md-surface-container-lowest)] text-[var(--md-on-surface)] border border-[var(--md-outline-variant)]'
-                    } ${selectable ? 'cursor-pointer hover:border-[var(--md-primary)]' : 'opacity-70'}`}
-                  >
-                    {prof}: {convertToBengaliNumbers(count)}
-                  </button>
-                );
-              })}
-            </div>
           </div>
+        </div>
+
+        <div className="flex items-center shrink-0">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowSettings(!showSettings)}
+              className="text-slate-500 hover:text-indigo-600 text-2xl font-bold px-2 py-0.5 rounded cursor-pointer leading-none transition"
+              title="সেটিংস"
+            >
+              ⋮
+            </button>
+
+          {/* Settings Popup */}
+          {showSettings && (
+            <>
+              <div
+                className="fixed inset-0 z-40 bg-black/20"
+                onClick={() => setShowSettings(false)}
+              />
+              <div className="absolute right-0 top-9 w-64 bg-white border border-slate-200 rounded-xl shadow-xl p-3 z-50 flex flex-col gap-2 animate-slide-down">
+                <label className="flex items-center gap-2 p-2 rounded-lg hover:bg-indigo-50 text-xs font-semibold text-slate-800 cursor-pointer transition">
+                  <input
+                    type="checkbox"
+                    checked={settings.fullList}
+                    onChange={(e) =>
+                      setSettings((prev) => ({ ...prev, fullList: e.target.checked }))
+                    }
+                    className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 accent-indigo-600"
+                  />
+                  <span>📋 সম্পূর্ণ ভোটার তালিকা দেখান</span>
+                </label>
+
+                <label className="flex items-center gap-2 p-2 rounded-lg hover:bg-indigo-50 text-xs font-semibold text-slate-800 cursor-pointer transition">
+                  <input
+                    type="checkbox"
+                    checked={settings.stats}
+                    onChange={(e) =>
+                      setSettings((prev) => ({ ...prev, stats: e.target.checked }))
+                    }
+                    className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 accent-indigo-600"
+                  />
+                  <span>📊 পেশা ভিত্তিক পরিসংখ্যান দেখান</span>
+                </label>
+
+                <label className="flex items-center gap-2 p-2 rounded-lg hover:bg-red-50 text-xs font-semibold text-red-700 bg-red-50/50 border border-red-100 cursor-pointer transition">
+                  <input
+                    type="checkbox"
+                    checked={settings.migrated}
+                    onChange={(e) =>
+                      setSettings((prev) => ({ ...prev, migrated: e.target.checked }))
+                    }
+                    className="w-4 h-4 rounded text-red-600 focus:ring-red-500 accent-red-600"
+                  />
+                  <span>🚫 কর্তিত/মাইগ্রেটেড ভোটার দেখুন</span>
+                </label>
+              </div>
+            </>
+          )}
+          </div>
+        </div>
+      </div>
+
+      {/* Profession Statistics Badges */}
+      {settings.stats && (
+        <div className="bg-sky-50/70 border border-sky-200 rounded-xl p-3.5 mb-3 text-center">
+          <h3 className="text-xs font-bold text-sky-700 uppercase tracking-wide mb-2">
+            📊 পেশা ভিত্তিক পরিসংখ্যান
+          </h3>
+          <div className="flex flex-wrap justify-center gap-1.5">
+            {Object.entries(professionStats).map(([prof, count]) => (
+              <span
+                key={prof}
+                className="bg-indigo-600 text-white text-[11px] font-semibold px-2.5 py-1 rounded-full shadow-xs"
+              >
+                {prof}: {convertToBengaliNumbers(count)}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Search Input Controls */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 bg-slate-50 border border-slate-200 p-3 rounded-xl mb-3">
+        <input
+          type="text"
+          value={search.serial}
+          onChange={(e) => setSearch({ ...search, serial: e.target.value })}
+          placeholder="🔢 ক্রমিক নং (যেমন: ১৩৬)..."
+          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-100"
+        />
+        <input
+          type="text"
+          value={search.name}
+          onChange={(e) => setSearch({ ...search, name: e.target.value })}
+          placeholder="🔍 নাম..."
+          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-100"
+        />
+        <input
+          type="text"
+          value={search.father}
+          onChange={(e) => setSearch({ ...search, father: e.target.value })}
+          placeholder="👤 পিতার নাম..."
+          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-100"
+        />
+        <input
+          type="text"
+          value={search.mother}
+          onChange={(e) => setSearch({ ...search, mother: e.target.value })}
+          placeholder="👩 মাতার নাম..."
+          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-100"
+        />
+        <input
+          type="text"
+          value={search.dob}
+          onChange={handleDobChange}
+          placeholder="📅 জন্ম তারিখ (যেমন: ২৩/০২/২০০১)"
+          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-100"
+        />
+
+        {/* Profession dropdown: visible when stats enabled */}
+        {settings.stats && (
+          <select
+            value={search.profession}
+            onChange={(e) => setSearch({ ...search, profession: e.target.value })}
+            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white font-medium focus:outline-none focus:border-indigo-600 cursor-pointer"
+          >
+            <option value="">💼 সকল পেশা</option>
+            {uniqueProfessions.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
         )}
 
-        {/* Recent Searches Row (shown when search is empty) */}
-        {!isCriteriaActive && recentSearches.length > 0 && (
-          <div className="flex items-center gap-2 flex-wrap pt-0.5">
-            <span className="text-[11px] font-bold text-[var(--md-on-surface-variant)] inline-flex items-center gap-1">
-              <History className="w-3.5 h-3.5" />
-              সাম্প্রতিক:
-            </span>
-            {recentSearches.map((term) => (
-              <button
-                key={term}
-                type="button"
-                onClick={() => handleQueryInputChange(term)}
-                className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] transition cursor-pointer"
-              >
-                {term}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => {
-                clearRecentSearches();
-                setRecentSearches([]);
-              }}
-              className="text-[11px] text-[var(--md-on-surface-variant)] hover:text-[var(--md-error)] underline ml-auto cursor-pointer"
-            >
-              মুছুন
-            </button>
-          </div>
+        {/* Gender dropdown: visible when full list is active */}
+        {settings.fullList && (
+          <select
+            value={search.gender}
+            onChange={(e) => setSearch({ ...search, gender: e.target.value })}
+            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white font-medium focus:outline-none focus:border-indigo-600 cursor-pointer"
+          >
+            <option value="">👫 সকল ভোটার</option>
+            <option value="পুরুষ">👨 পুরুষ</option>
+            <option value="মহিলা">👩 মহিলা</option>
+          </select>
         )}
       </div>
 
-      {/* 2. Status Bar & Batch Action Row */}
-      <div className="flex items-center justify-between gap-2 flex-wrap px-0.5">
+      {/* Action Row: Count and Clear Button */}
+      <div className="flex justify-between items-center mb-3 gap-2 flex-wrap">
         <div
-          className={`text-xs font-bold px-3.5 py-2 rounded-2xl flex-1 border ${
-            !isCriteriaActive
-              ? 'm3-card-filled border-transparent text-[var(--md-on-surface-variant)]'
+          className={`text-xs font-bold px-3 py-2 rounded-lg flex-1 border ${
+            isSearchEmpty && !settings.fullList && !settings.migrated
+              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
               : filteredVoters.length > 0
-              ? 'm3-tonal-container border-transparent'
-              : 'bg-[var(--md-error-container)] text-[var(--md-on-error-container)] border-transparent'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+              : 'bg-red-50 text-red-600 border-red-200'
           }`}
         >
-          {!isCriteriaActive
-            ? `${activeFieldMeta.label} দিয়ে খুঁজতে উপরে লিখুন অথবা চিপ বাছাই করুন`
+          {isSearchEmpty && !settings.fullList && !settings.migrated
+            ? '✨ অনুসন্ধান করতে ওপরের বক্সে তথ্য দিন অথবা অপশন বাছাই করুন'
             : filteredVoters.length > 0
-            ? `পাওয়া গেছে: ${convertToBengaliNumbers(filteredVoters.length)} জন ভোটার`
-            : 'দুঃখিত, কোনো ভোটার পাওয়া যায়নি'}
+            ? `✅ পাওয়া গেছে: ${convertToBengaliNumbers(filteredVoters.length)} জন`
+            : 'কোনো ভোটার পাওয়া যায়নি ❌'}
         </div>
 
-        {allowSlipPrint && filteredVoters.length > 0 && filteredVoters.length <= 25 && (
+        {filteredVoters.length > 0 && filteredVoters.length <= 20 && (
           <button
             type="button"
             onClick={() => {
               const updated = addToSlipQueue(filteredVoters);
               setSlipQueue(updated);
               showToast(
-                `${convertToBengaliNumbers(filteredVoters.length)} জন ভোটার একসাথে প্রিন্ট কিউতে যুক্ত হয়েছে!`
+                `👨‍👩‍👧‍👦 ${convertToBengaliNumbers(filteredVoters.length)} জন ভোটার একসাথে প্রিন্ট লিস্টে যুক্ত হয়েছে!`
               );
             }}
-            className="m3-btn-tonal h-9 px-3.5 text-xs inline-flex items-center gap-1.5"
+            className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-xs font-bold cursor-pointer transition"
           >
-            <Printer className="w-3.5 h-3.5" />
-            <span>সবাইকে প্রিন্ট কিউতে নিন</span>
+            👨‍👩‍👧‍👦 সবাইকে একসাথে প্রিন্টে নিন
           </button>
         )}
 
-        {isCriteriaActive && (
-          <button
-            type="button"
-            onClick={() => {
-              handleClearAllFilters();
-              setSettings((s) => ({ ...s, fullList: false, migrated: false }));
-            }}
-            className="m3-btn-outlined h-9 px-3.5 text-xs text-[var(--md-error)] inline-flex items-center gap-1"
-          >
-            <X className="w-3.5 h-3.5" />
-            <span>রিসেট</span>
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={handleClear}
+          className="px-3.5 py-2 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-lg text-xs font-bold cursor-pointer transition"
+        >
+          মুছে ফেলুন
+        </button>
       </div>
 
-      {/* 3. Multi-Voter Slip Queue Banner */}
-      {allowSlipPrint && slipQueue.length > 0 && (
-        <div className="m3-tonal-container rounded-3xl p-4 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="space-y-1 min-w-0">
-            <div className="text-xs sm:text-sm font-black flex items-center gap-2 flex-wrap">
-              <Printer className="w-4 h-4 shrink-0" />
-              <span>
-                একসাথে স্লিপ প্রিন্ট কিউতে{' '}
-                <strong className="underline">
-                  {convertToBengaliNumbers(slipQueue.length)} জন
-                </strong>{' '}
-                যুক্ত আছেন
-              </span>
+      {/* Multi-Voter / Family Collector Banner */}
+      {slipQueue.length > 0 && (
+        <div className="bg-gradient-to-r from-emerald-600 via-teal-600 to-indigo-700 text-white rounded-2xl p-3.5 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border border-emerald-400/40">
+          <div className="flex flex-col gap-1">
+            <div className="text-xs sm:text-sm font-black flex items-center gap-1.5">
+              <span>👨‍👩‍👧‍👦</span> একসাথে স্লিপ প্রিন্ট লিস্টে{' '}
+              <span className="bg-white text-emerald-800 px-2 py-0.5 rounded-full text-xs font-black">
+                {convertToBengaliNumbers(slipQueue.length)} জন
+              </span>{' '}
+              ভোটার যুক্ত আছেন
             </div>
-            <div className="flex flex-wrap gap-1">
-              {slipQueue.slice(0, 5).map((qv, idx) => (
+            <div className="flex flex-wrap gap-1 mt-0.5">
+              {slipQueue.slice(0, 6).map((qv, idx) => (
                 <span
                   key={idx}
-                  className="text-[11px] bg-black/10 px-2 py-0.5 rounded-lg font-semibold"
+                  className="text-[11px] bg-white/15 backdrop-blur-xs px-2 py-0.5 rounded-md font-semibold"
                 >
                   #{qv.serialNo} {qv.name}
                 </span>
               ))}
-              {slipQueue.length > 5 && (
-                <span className="text-[11px] bg-black/15 px-2 py-0.5 rounded-lg font-bold">
-                  +{convertToBengaliNumbers(slipQueue.length - 5)} জন
+              {slipQueue.length > 6 && (
+                <span className="text-[11px] bg-white/20 px-2 py-0.5 rounded-md font-bold">
+                  +{convertToBengaliNumbers(slipQueue.length - 6)} জন
                 </span>
               )}
             </div>
@@ -1188,150 +621,59 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             <button
               type="button"
               onClick={handleClearQueue}
-              className="h-9 px-3 rounded-full bg-black/10 hover:bg-black/20 text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition"
+              className="px-2.5 py-1.5 bg-white/15 hover:bg-white/25 text-white rounded-xl text-xs font-bold cursor-pointer transition"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>খালি করুন</span>
+              🗑️ খালি করুন
             </button>
             {onOpenSlipModal && (
               <button
                 type="button"
                 onClick={() => onOpenSlipModal(slipQueue[0])}
-                className="m3-btn-filled h-9 px-4 text-xs inline-flex items-center gap-1.5 shadow-sm"
+                className="px-3.5 py-2 bg-white hover:bg-emerald-50 text-emerald-900 rounded-xl text-xs font-black shadow-md cursor-pointer transition flex items-center gap-1"
               >
-                <Printer className="w-3.5 h-3.5" />
-                <span>একসাথে প্রিন্ট করুন</span>
+                🖨️ একসাথে এক পেজে প্রিন্ট করুন
               </button>
             )}
           </div>
         </div>
       )}
 
-      {/* 4. Empty Prompt State */}
-      {!isCriteriaActive && (
-        <div className="m3-card-outlined p-8 sm:p-10 text-center space-y-4">
-          <div className="w-14 h-14 rounded-3xl m3-tonal-container flex items-center justify-center mx-auto">
-            <Search className="w-6 h-6" />
-          </div>
-          <div className="space-y-1 max-w-md mx-auto">
-            <h3 className="text-base font-extrabold">
-              {villageTitle} — আধুনিক একক-ফিল্ড অনুসন্ধান
-            </h3>
-            <p className="text-xs text-[var(--md-on-surface-variant)] leading-relaxed">
-              ওপরে যেকোনো একটি মাধ্যম (নাম, ক্রমিক নং, পিতার নাম, মাতার নাম বা ভোটার নং) বেছে নিয়ে নির্ভুলভাবে খুঁজুন।
-            </p>
-          </div>
-          <div className="flex items-center justify-center gap-2.5 flex-wrap pt-1">
-            <button
-              type="button"
-              onClick={() => setSettings((s) => ({ ...s, fullList: true }))}
-              className="m3-btn-filled py-2.5 px-5 text-xs inline-flex items-center gap-2"
-            >
-              <Users className="w-4 h-4" />
-              <span>সম্পূর্ণ তালিকা দেখুন ({convertToBengaliNumbers(totalActive)} জন)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleAgeChip('youth')}
-              className="m3-btn-tonal py-2.5 px-4 text-xs inline-flex items-center gap-1.5"
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>নতুন ভোটার (১৮-২৫)</span>
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Voter Cards List */}
+      <div className="flex flex-col gap-3">
+        {displayedVoters.map((voter, index) => (
+          <VoterCard
+            key={`${voter.villageName || villageKey}_${voter.serialNo || index}_${voter.voterId || index}`}
+            voter={voter}
+            onCopy={handleCopy}
+            onPrint={handlePrint}
+            isQueued={isVoterInSlipQueue(voter, slipQueue)}
+            onToggleQueue={handleToggleQueue}
+          />
+        ))}
 
-      {/* 5. Voter Cards List */}
-      <div className="flex flex-col gap-2.5">
-        {displayedVoters.map((voter, index) => {
-          const vKey = getVoterUniqueKey(voter);
-          return (
-            <VoterCard
-              key={`${vKey}_${index}`}
-              voter={voter}
-              viewMode={settings.viewMode || 'card'}
-              annotation={annotationsMap[vKey]}
-              allowSlipPrint={allowSlipPrint}
-              onCopy={handleCopy}
-              onCopyVoterId={handleCopyVoterId}
-              onPrint={handlePrint}
-              isQueued={isVoterInSlipQueue(voter, slipQueue)}
-              onToggleQueue={handleToggleQueue}
-              onToggleStar={(v) => {
-                const res = toggleVoterStarred(v);
-                if (onAnnotationsChanged) onAnnotationsChanged();
-                showToast(
-                  res.starred
-                    ? '⭐ বুকমার্কে যুক্ত হয়েছে (সকল অ্যাকাউন্টে দেখা যাবে)'
-                    : 'বুকমার্ক সরানো হয়েছে'
-                );
-              }}
-              onToggleSupporter={(v) => {
-                const res = toggleVoterSupporter(v);
-                if (onAnnotationsChanged) onAnnotationsChanged();
-                showToast(
-                  res.isSupporter
-                    ? '💚 আমাদের সমর্থক তালিকায় যুক্ত হয়েছে (সকল অ্যাকাউন্টে শেয়ার্ড)'
-                    : 'সমর্থক মার্ক সরানো হয়েছে'
-                );
-              }}
-              onToggleVoted={(v) => {
-                const res = toggleVoterVoted(v);
-                if (onAnnotationsChanged) onAnnotationsChanged();
-                showToast(
-                  res.voted
-                    ? '✅ ভোট সম্পন্ন হিসেবে চিহ্নিত (সকল অ্যাকাউন্টে আপডেটেড)!'
-                    : 'ভোট মার্ক মুছে ফেলা হয়েছে'
-                );
-              }}
-              onOpenDetail={onOpenVoterDetail}
-            />
-          );
-        })}
-
-        {displayedVoters.length === 0 && isCriteriaActive && (
-          <div className="m3-card-outlined p-10 text-center space-y-2">
-            <p className="text-sm font-extrabold text-[var(--md-error)]">
-              কোনো ভোটার তথ্য পাওয়া যায়নি
-            </p>
-            <p className="text-xs text-[var(--md-on-surface-variant)]">
-              সার্চের ধরন ({activeFieldMeta.label}) ঠিক আছে কিনা দেখুন অথবা রিসেট করুন।
-            </p>
+        {/* No Data Display */}
+        {displayedVoters.length === 0 && !isSearchEmpty && (
+          <div className="text-center text-red-600 font-semibold p-8 text-sm border border-dashed border-red-300 rounded-xl bg-red-50/30">
+            কোনো তথ্য পাওয়া যায়নি ❌
           </div>
         )}
 
-        {/* Load More Sentinel */}
+        {/* Load More Button & Intersection Sentinel */}
         {renderedCount < filteredVoters.length && (
-          <div ref={observerRef} className="text-center py-4">
+          <div ref={observerRef} className="text-center my-4">
             <button
               type="button"
               onClick={() =>
-                setRenderedCount((prev) =>
-                  Math.min(prev + RENDER_BATCH_SIZE, filteredVoters.length)
-                )
+                setRenderedCount((prev) => Math.min(prev + RENDER_BATCH_SIZE, filteredVoters.length))
               }
-              className="m3-btn-primary-tonal py-2.5 px-6 text-xs"
+              className="bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold py-2.5 px-6 rounded-xl text-xs cursor-pointer shadow-md hover:shadow-lg transition"
             >
               আরও দেখুন (বাকি{' '}
-              {convertToBengaliNumbers(filteredVoters.length - renderedCount)} জন)
+              {convertToBengaliNumbers(filteredVoters.length - renderedCount)} জন) ⬇️
             </button>
           </div>
         )}
       </div>
-
-      {/* Floating Scroll-to-Top Material 3 FAB */}
-      {showScrollTop && (
-        <button
-          type="button"
-          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-          className="fixed bottom-24 right-4 sm:right-6 z-30 m3-fab w-12 h-12 !rounded-2xl"
-          title="উপরে যান"
-          aria-label="উপরে যান"
-        >
-          <ArrowUp className="w-5 h-5" />
-        </button>
-      )}
     </div>
   );
 };

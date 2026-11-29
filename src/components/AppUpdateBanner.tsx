@@ -1,12 +1,9 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
 import {
   ApkDownloadState,
   AppUpdatePreferences,
   RemoteReleaseInfo,
 } from '../types';
-import { auth } from '../lib/firebase';
-import { subscribeCloudAppRelease } from '../lib/cloudStore';
 import { convertToBengaliNumbers } from '../lib/bengaliUtils';
 import {
   checkForAppUpdates,
@@ -20,15 +17,12 @@ import {
   isRemoteVersionNewer,
   loadPendingUpdateCache,
   loadUpdatePrefs,
-  normalizeVersionJson,
-  pickNewestRemoteRelease,
   refreshWebAppCachesAndReload,
   saveUpdatePrefs,
   setSessionDismissedVersion,
   shouldShowAutoUpdatePopup,
   triggerUpdateNotifications,
 } from '../lib/appUpdateUtils';
-import { useLockBodyScroll } from '../lib/useLockBodyScroll';
 import { AppUpdateSettingsModal } from './AppUpdateSettingsModal';
 import { InAppDownloadManagerPanel } from './InAppDownloadManagerPanel';
 
@@ -42,6 +36,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
   const [currentVersionName, setCurrentVersionName] = useState<string>('1.0.0');
   const [currentVersionCode, setCurrentVersionCode] = useState<number>(100);
   const [isAndroidNative, setIsAndroidNative] = useState<boolean>(false);
+  const [updateSourceConfigured, setUpdateSourceConfigured] = useState<boolean>(false);
   const [canInstallPkgs, setCanInstallPkgs] = useState<boolean>(true);
   const [updateInfo, setUpdateInfo] = useState<RemoteReleaseInfo | null>(null);
   const [isChecking, setIsChecking] = useState<boolean>(false);
@@ -65,20 +60,29 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
       setCurrentVersionName(info.versionName);
       setCurrentVersionCode(info.versionCode);
       setIsAndroidNative(info.isAndroidNative);
+      setUpdateSourceConfigured(Boolean(info.repo));
 
-      const cachedPending = loadPendingUpdateCache();
-      if (cachedPending) {
-        if (
-          isRemoteVersionNewer(
-            cachedPending.versionCode,
-            cachedPending.versionName,
-            info.versionCode,
-            info.versionName
-          )
-        ) {
-          setUpdateInfo((prev) => pickNewestRemoteRelease([prev, cachedPending]));
-        } else {
-          clearUpdateGraceRecord();
+      // If no own repo is configured, purge any old cross-app cached update immediately
+      if (!info.repo) {
+        clearUpdateGraceRecord();
+        setUpdateInfo(null);
+      } else {
+        // Restore cached update ONLY if it strictly matches THIS app's appId + repo and is still newer
+        const cachedPending = loadPendingUpdateCache(info.appId, info.repo);
+        if (cachedPending) {
+          if (
+            isRemoteVersionNewer(
+              cachedPending.versionCode,
+              cachedPending.versionName,
+              info.versionCode,
+              info.versionName
+            )
+          ) {
+            setUpdateInfo((prev) => prev || cachedPending);
+          } else {
+            // User already updated to >= cached version
+            clearUpdateGraceRecord();
+          }
         }
       }
 
@@ -104,81 +108,6 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
     });
   }, []);
 
-  // Real-time Firebase RTDB `/app_release` stream (never overrides a newer GitHub release!)
-  useEffect(() => {
-    let unsubRelease: (() => void) | null = null;
-
-    const unsubAuth = onAuthStateChanged(auth, (user) => {
-      if (unsubRelease) {
-        unsubRelease();
-        unsubRelease = null;
-      }
-      if (!user) return;
-
-      unsubRelease = subscribeCloudAppRelease(async (rawRel) => {
-        if (!rawRel) return;
-        const installed = await getInstalledAppVersion();
-        const normalized = normalizeVersionJson(rawRel, installed.repo);
-        if (!normalized) return;
-
-        setCurrentVersionCode(installed.versionCode);
-        setCurrentVersionName(installed.versionName);
-        setIsAndroidNative(installed.isAndroidNative);
-
-        if (
-          isRemoteVersionNewer(
-            normalized.versionCode,
-            normalized.versionName,
-            installed.versionCode,
-            installed.versionName
-          )
-        ) {
-          let mergedTarget: RemoteReleaseInfo = normalized;
-          setUpdateInfo((prev) => {
-            const best = pickNewestRemoteRelease([prev, normalized]) || normalized;
-            mergedTarget = best;
-            return best;
-          });
-          setNowTick(Date.now());
-          const latestPrefs = loadUpdatePrefs();
-          setPrefs(latestPrefs);
-
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent('voter_update_availability', {
-                detail: { hasUpdate: true, versionName: mergedTarget.versionName },
-              })
-            );
-          }
-
-          const grace = getUpdateGraceStatus({
-            remote: mergedTarget,
-            installedCode: installed.versionCode,
-            installedName: installed.versionName,
-            now: Date.now(),
-          });
-
-          if (
-            grace.isMandatory ||
-            shouldShowAutoUpdatePopup({
-              remote: mergedTarget,
-              prefs: latestPrefs,
-              globalAutoUpdateEnabled,
-              sessionDismissedVersion: getSessionDismissedVersion(),
-            })
-          ) {
-            triggerUpdateNotifications(mergedTarget, latestPrefs);
-          }
-        }
-      });
-    });
-
-    return () => {
-      unsubAuth();
-      if (unsubRelease) unsubRelease();
-    };
-  }, [globalAutoUpdateEnabled]);
-
   // Live 15-second clock ticker to update 3-hour grace countdown & enforce mandatory lock smoothly
   useEffect(() => {
     if (!updateInfo) return;
@@ -188,7 +117,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
     return () => clearInterval(ticker);
   }, [updateInfo]);
 
-  // Listen for live progress & install permission events from AndroidNative Download Manager
+  // Listen for live progress events from AndroidNative Download Manager
   useEffect(() => {
     const onNativeProgress = (e: Event) => {
       const detail = (e as CustomEvent)?.detail;
@@ -199,33 +128,15 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
       }));
       if (detail.status === 'completed') {
         setUpdateStatusText(
-          '✅ ডাউনলোড সম্পন্ন! ইন্সটলার অটো চালু হচ্ছে — না এলে নিচে "এখনই ইন্সটল করুন" চাপুন।'
+          '✅ ফাইল ডাউনলোড সম্পন্ন হয়েছে! ইন্সটল স্ক্রিন না এলে নিচের "এখনই ইন্সটল করুন" বাটনে চাপুন।'
         );
       } else if (detail.status === 'error') {
         setUpdateStatusText(null);
       }
     };
 
-    const onInstallPermChanged = (e: Event) => {
-      const allowed = (e as CustomEvent)?.detail?.allowed;
-      if (typeof allowed === 'boolean') {
-        setCanInstallPkgs(allowed);
-      } else {
-        const native = getAndroidNativeBridge();
-        if (native && typeof native.canInstallPackages === 'function') {
-          try {
-            setCanInstallPkgs(Boolean(native.canInstallPackages()));
-          } catch {}
-        }
-      }
-    };
-
     window.addEventListener('voter_apk_download_progress', onNativeProgress);
-    window.addEventListener('voter_install_permission_changed', onInstallPermChanged);
-    return () => {
-      window.removeEventListener('voter_apk_download_progress', onNativeProgress);
-      window.removeEventListener('voter_install_permission_changed', onInstallPermChanged);
-    };
+    return () => window.removeEventListener('voter_apk_download_progress', onNativeProgress);
   }, []);
 
   // Sync whether downloaded APK already exists on device when updateInfo changes
@@ -243,7 +154,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
               versionName: updateInfo.versionName,
               apkUrl: updateInfo.apkUrl,
               percent: 100,
-              fileName: `Hoglabunia-Voter-App-v${updateInfo.versionName}.apk`,
+              fileName: `Union-Voter-App-v${updateInfo.versionName}.apk`,
             };
           });
         }
@@ -264,11 +175,12 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
         setCurrentVersionCode(res.installedCode);
         setCurrentVersionName(res.installedName);
         setIsAndroidNative(res.isAndroidNative);
+        setUpdateSourceConfigured(res.updateSourceConfigured);
         setPrefs(latestPrefs);
         setLastCheckError(res.networkFailed);
 
         if (res.updateInfo) {
-          setUpdateInfo((prev) => pickNewestRemoteRelease([prev, res.updateInfo]) || res.updateInfo);
+          setUpdateInfo(res.updateInfo);
           setNowTick(Date.now());
           if (manual) {
             setDismissedVersion(null);
@@ -303,14 +215,17 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
             triggerUpdateNotifications(res.updateInfo, latestPrefs);
           }
         } else if (!res.networkFailed) {
+          // Online check confirmed no newer release exists -> clear any old grace records
           clearUpdateGraceRecord();
-          setUpdateInfo(null);
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent('voter_update_availability', {
-                detail: { hasUpdate: false, versionName: res.installedName },
-              })
-            );
+          if (manual) {
+            setUpdateInfo(null);
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('voter_update_availability', {
+                  detail: { hasUpdate: false, versionName: res.installedName },
+                })
+              );
+            }
           }
         }
       } finally {
@@ -320,18 +235,17 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
     [globalAutoUpdateEnabled]
   );
 
-  // Fast automatic check lifecycle: 700ms after open, every 3 minutes, and on focus/visibility/online!
+  // Automatic check lifecycle (checks release silently so 3-hour mandatory deadline is tracked accurately)
   useEffect(() => {
     const initialTimer = setTimeout(() => {
       runUpdateCheck(false);
-    }, 700);
+    }, 2500);
 
     const periodicTimer = setInterval(() => {
       runUpdateCheck(false);
-    }, 3 * 60 * 1000);
+    }, 10 * 60 * 1000);
 
-    const onForegroundOrOnline = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const onFocus = () => {
       const native = getAndroidNativeBridge();
       if (native && typeof native.canInstallPackages === 'function') {
         try {
@@ -357,13 +271,12 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
       runUpdateCheck(true);
     };
 
-    window.addEventListener('focus', onForegroundOrOnline);
-    window.addEventListener('online', onForegroundOrOnline);
-    document.addEventListener('visibilitychange', onForegroundOrOnline);
+    window.addEventListener('focus', onFocus);
     window.addEventListener('voter_update_prefs_changed', onPrefsChanged);
     window.addEventListener('voter_open_update_modal', onOpenModal);
     window.addEventListener('voter_manual_check_update', onManualCheckEvent);
 
+    // Helper for verification or manual release injection
     (window as any).__CHECK_APP_UPDATE__ = (mockInfo?: RemoteReleaseInfo) => {
       if (mockInfo) {
         setUpdateInfo(mockInfo);
@@ -384,9 +297,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
     return () => {
       clearTimeout(initialTimer);
       clearInterval(periodicTimer);
-      window.removeEventListener('focus', onForegroundOrOnline);
-      window.removeEventListener('online', onForegroundOrOnline);
-      document.removeEventListener('visibilitychange', onForegroundOrOnline);
+      window.removeEventListener('focus', onFocus);
       window.removeEventListener('voter_update_prefs_changed', onPrefsChanged);
       window.removeEventListener('voter_open_update_modal', onOpenModal);
       window.removeEventListener('voter_manual_check_update', onManualCheckEvent);
@@ -407,28 +318,22 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
     document.body.removeChild(a);
   };
 
-  const startApkDownloadAndInstall = async (forceRedownload = false) => {
+  const handleInstallUpdate = async () => {
     if (!updateInfo) return;
     const native = getAndroidNativeBridge();
 
-    // 1. Android Native Built-In Phone Download & Auto-Install Manager
+    // 1. Android Native Built-In Phone Download Manager
     if (native && typeof native.downloadAndInstallApk === 'function') {
       try {
         if (typeof native.canInstallPackages === 'function') {
           setCanInstallPkgs(Boolean(native.canInstallPackages()));
         }
-        setUpdateStatusText(
-          '⬇️ অ্যাপের ভেতরেই আপডেট ডাউনলোড হচ্ছে — শেষ হলেই অটো ইন্সটল স্ক্রিন আসবে...'
-        );
+        setUpdateStatusText('⬇️ ইনবিল্ট ডাউনলোড ম্যানেজারের মাধ্যমে ডাউনলোড শুরু হচ্ছে...');
         setDownloadState({
           ...createInitialDownloadState(updateInfo.versionName, updateInfo.apkUrl),
           status: 'downloading',
         });
-        if (forceRedownload && typeof native.forceRedownloadAndInstallApk === 'function') {
-          native.forceRedownloadAndInstallApk(updateInfo.apkUrl, updateInfo.versionName);
-        } else {
-          native.downloadAndInstallApk(updateInfo.apkUrl, updateInfo.versionName);
-        }
+        native.downloadAndInstallApk(updateInfo.apkUrl, updateInfo.versionName);
         return;
       } catch (e) {
         console.warn('Native APK installer fallback:', e);
@@ -442,7 +347,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
     const controller = new AbortController();
     webDownloadAbortRef.current = controller;
 
-    const fileName = `Hoglabunia-Voter-App-v${updateInfo.versionName}.apk`;
+    const fileName = `Union-Voter-App-v${updateInfo.versionName}.apk`;
     setUpdateStatusText('⬇️ অ্যাপের ভেতরেই APK ডাউনলোড শুরু হচ্ছে...');
     setDownloadState({
       ...createInitialDownloadState(updateInfo.versionName, updateInfo.apkUrl),
@@ -547,14 +452,6 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
     }
   };
 
-  const handleInstallUpdate = () => {
-    startApkDownloadAndInstall(false);
-  };
-
-  const handleForceRedownload = () => {
-    startApkDownloadAndInstall(true);
-  };
-
   const handleCancelDownload = () => {
     const native = getAndroidNativeBridge();
     if (native && typeof native.cancelApkDownload === 'function') {
@@ -584,7 +481,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
           setCanInstallPkgs(allowed);
           if (!allowed && typeof native.openInstallPermissionSettings === 'function') {
             setUpdateStatusText(
-              '⚠️ অনুগ্রহ করে "Allow from this source" চালু করে ব্যাক চাপুন — অটো ইন্সটল শুরু হবে!'
+              '⚠️ অনুগ্রহ করে "Allow from this source" চালু করে ফিরে এসে আবার "এখনই ইন্সটল করুন" চাপুন।'
             );
             native.openInstallPermissionSettings();
             return;
@@ -603,12 +500,12 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
     if (downloadState.blobUrl) {
       triggerBlobSave(
         downloadState.blobUrl,
-        downloadState.fileName || `Hoglabunia-Voter-App-v${updateInfo.versionName}.apk`
+        downloadState.fileName || `Union-Voter-App-v${updateInfo.versionName}.apk`
       );
     } else {
       const a = document.createElement('a');
       a.href = updateInfo.apkUrl;
-      a.download = `Hoglabunia-Voter-App-v${updateInfo.versionName}.apk`;
+      a.download = `Union-Voter-App-v${updateInfo.versionName}.apk`;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
       document.body.appendChild(a);
@@ -644,7 +541,6 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
   });
 
   const showMandatoryLock = Boolean(updateInfo && graceStatus.hasUpdate && graceStatus.isMandatory);
-  useLockBodyScroll(showMandatoryLock);
 
   const showFloatingBanner =
     !showMandatoryLock &&
@@ -666,7 +562,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
           aria-modal="true"
           aria-labelledby="mandatory-update-title"
           data-testid="mandatory-update-lock"
-          className="fixed inset-0 z-[300] bg-slate-950/90 flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
+          className="fixed inset-0 z-[300] bg-slate-950/90 flex items-center justify-center p-4 overflow-y-auto"
         >
           <div className="w-full max-w-md bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl shadow-2xl border-2 border-red-400/60 p-5 sm:p-6 space-y-4">
             <div className="flex items-start gap-3">
@@ -707,7 +603,6 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
               canInstallPkgs={canInstallPkgs}
               compact
               onStartDownload={handleInstallUpdate}
-              onForceRedownload={handleForceRedownload}
               onCancelDownload={handleCancelDownload}
               onInstallDownloaded={handleInstallDownloadedApk}
               onOpenInstallPermission={handleOpenInstallPermission}
@@ -790,7 +685,6 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
                 canInstallPkgs={canInstallPkgs}
                 compact
                 onStartDownload={handleInstallUpdate}
-                onForceRedownload={handleForceRedownload}
                 onCancelDownload={handleCancelDownload}
                 onInstallDownloaded={handleInstallDownloadedApk}
                 onOpenInstallPermission={handleOpenInstallPermission}
@@ -856,6 +750,7 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
         currentVersionName={currentVersionName}
         currentVersionCode={currentVersionCode}
         isAndroidNative={isAndroidNative}
+        updateSourceConfigured={updateSourceConfigured}
         updateInfo={updateInfo}
         graceStatus={graceStatus}
         downloadState={downloadState}
@@ -868,7 +763,6 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
         onUpdatePrefs={handleUpdatePrefs}
         onManualCheck={() => runUpdateCheck(true)}
         onInstallUpdate={handleInstallUpdate}
-        onForceRedownload={handleForceRedownload}
         onCancelDownload={handleCancelDownload}
         onInstallDownloadedApk={handleInstallDownloadedApk}
       />

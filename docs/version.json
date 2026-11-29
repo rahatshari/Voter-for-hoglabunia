@@ -1,7 +1,7 @@
 {
-  "versionCode": 110,
-  "versionName": "1.0.10",
-  "repo": "rahatshari/hoglabunia-union-voter",
-  "apkUrl": "https://github.com/rahatshari/hoglabunia-union-voter/releases/download/v1.0.10/Hoglabunia-Voter-App-v1.0.10.apk",
-  "releaseNotes": "ভার্সন v1.0.10 — ক্লিন ভোটার স্লিপ প্রিভিউ (আলাদা থার্মাল প্রিন্ট ও সাধারণ প্রিন্ট সেটিংস + ভোটার তথ্য এডিট), সংরক্ষিত অপশনে সংখ্যা ছাড়া ক্লিন ভিউ, ভোটার কার্ডের নতুন ৪-কলাম অ্যাকশন বার এবং দ্রুত লগইন যুক্ত।"
+  "versionCode": 100,
+  "versionName": "1.0.0",
+  "repo": "rahatsharif10448/voter-apps",
+  "apkUrl": "https://github.com/rahatsharif10448/voter-apps/releases/latest/download/Union-Voter-App.apk",
+  "releaseNotes": "কিউআর কোড বিহীন নতুন ভোটার স্লিপ, অটো ব্লুটুথ প্রিন্টার কানেক্ট, এক পেজে পরিবারের সবার স্লিপ প্রিন্ট এবং অটো ইন-অ্যাপ আপডেট সিস্টেম যুক্ত করা হয়েছে।"
 }

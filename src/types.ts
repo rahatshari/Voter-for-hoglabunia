@@ -31,39 +31,20 @@ export interface VillageSummary {
   females: number;
 }
 
-export type SearchFieldMode =
-  | 'name'
-  | 'serial'
-  | 'father'
-  | 'mother'
-  | 'voterId'
-  | 'dob'
-  | 'profession'
-  | 'address';
-
 export interface AppSearchFilters {
-  searchField?: SearchFieldMode;
-  query?: string;
-  omni?: string;
   serial: string;
   name: string;
   father: string;
   mother: string;
   dob: string;
-  voterId?: string;
-  address?: string;
   profession: string;
   gender: string;
-  ageGroup?: AgeGroupFilter;
-  campaignFilter?: CampaignStatusFilter;
-  sortBy?: VoterSortOption;
 }
 
 export interface AppSettings {
   fullList: boolean;
   stats: boolean;
   migrated: boolean;
-  viewMode?: VoterViewMode;
 }
 
 export interface SavedAppState {
@@ -135,14 +116,6 @@ export interface AppUserRecord {
   loginCount?: number;
 }
 
-export interface UserAccessOverride {
-  email: string;
-  allowSlipPrint?: boolean;
-  disabledVillages?: string[];
-  updatedAt?: number;
-  updatedBy?: string;
-}
-
 export interface AppGlobalConfig {
   maintenanceMode: boolean;
   maintenanceMessage: string;
@@ -150,8 +123,6 @@ export interface AppGlobalConfig {
   announcementText: string;
   enforceSingleDevice: boolean;
   allowSlipPrint: boolean;
-  disabledVillages?: string[];
-  userAccessOverrides?: Record<string, UserAccessOverride>;
   autoUpdateEnabled?: boolean;
   updatedAt?: number;
   updatedBy?: string;
@@ -163,6 +134,8 @@ export interface RemoteReleaseInfo {
   apkUrl: string;
   releaseNotes: string;
   publishedAt?: string;
+  appId?: string;
+  repo?: string;
 }
 
 export interface AppUpdatePreferences {
@@ -226,45 +199,6 @@ export type SlipDesignStyle =
 
 export type VoterInfoFillMode = 'auto' | 'lined' | 'blank';
 
-export type SlipOrientation = 'portrait' | 'landscape';
-export type ThermalPaperWidthMm = 58 | 80;
-export type SlipBorderStyle = 'solid' | 'double' | 'dashed' | 'none';
-
-export type ThermalSlipLayoutStyle = 'video_split' | 'classic';
-
-export interface SlipCustomSettings {
-  orientation?: SlipOrientation;
-  paperWidthMm?: ThermalPaperWidthMm;
-  thermalSlipStyle?: ThermalSlipLayoutStyle;
-  thermalColorMode?: 'bw' | 'color';
-  voterOnlyMode?: boolean;
-  headerFontScale?: number;
-  candidateFontScale?: number;
-  voterFontScale?: number;
-  photoScale?: number;
-  symbolScale?: number;
-  lineSpacingScale?: number;
-  paddingMm?: number;
-  borderStyle?: SlipBorderStyle;
-  swapPhotoSymbol?: boolean;
-  thermalDarkness?: 'light' | 'normal' | 'dark';
-  showReligiousHeader?: boolean;
-  showElectionTitle?: boolean;
-  showCandidatePhoto?: boolean;
-  showSymbolPhoto?: boolean;
-  showSlogan?: boolean;
-  showPollingCenter?: boolean;
-  showWardAndArea?: boolean;
-  showSerial?: boolean;
-  showVoterId?: boolean;
-  showFather?: boolean;
-  showMother?: boolean;
-  showDob?: boolean;
-  showProfession?: boolean;
-  showAddress?: boolean;
-  showFooter?: boolean;
-}
-
 export interface CandidateProfile {
   id: string;
   templateTitle?: string;
@@ -274,7 +208,6 @@ export interface CandidateProfile {
   postTitle?: string;
   religiousHeader: string;
   cardBadgeText?: string;
-  electionDateBadge?: string;
   electionTitle: string;
   constituencyText?: string;
   electionSubtitle: string;
@@ -285,7 +218,6 @@ export interface CandidateProfile {
   symbolName: string;
   symbolPhotoUrl: string;
   symbolCallout: string;
-  greetingText?: string;
   sloganText?: string;
   pollingCenter: string;
   voterArea: string;
@@ -293,41 +225,10 @@ export interface CandidateProfile {
   footerLeftText?: string;
   footerCenterText?: string;
   footerRightText?: string;
-  customSettings?: SlipCustomSettings;
-  normalPrintSettings?: SlipCustomSettings;
-  normalVoterInfoMode?: VoterInfoFillMode;
   isCustom?: boolean;
 }
 
 export type ElectionSlipConfig = CandidateProfile;
 
-export type M3ColorPalette = 'emerald' | 'indigo' | 'amber' | 'ocean';
-export type M3ThemeMode = 'light' | 'dark' | 'system';
-export type M3FontScale = 'normal' | 'large';
 
-export interface M3ThemePreferences {
-  palette: M3ColorPalette;
-  mode: M3ThemeMode;
-  fontScale: M3FontScale;
-}
 
-export type SupportTagType = 'supporter' | 'followup' | 'neutral' | 'away' | 'elderly_care' | '';
-
-export interface VoterAnnotation {
-  key: string;
-  villageName?: string;
-  starred?: boolean;
-  voted?: boolean;
-  votedAt?: number | null;
-  supportTag?: SupportTagType;
-  phone?: string;
-  note?: string;
-  updatedBy?: string;
-  updatedAt: number;
-}
-
-export type VoterSortOption = 'serial_asc' | 'serial_desc' | 'name_asc' | 'age_asc' | 'age_desc';
-export type AgeGroupFilter = '' | 'youth' | 'working' | 'middle' | 'senior';
-export type CampaignStatusFilter = '' | 'starred' | 'voted' | 'unvoted' | 'has_note' | 'supporter' | 'followup';
-export type VoterViewMode = 'card' | 'compact';
-export type AppScreenType = 'home' | 'search' | 'saved' | 'analytics';

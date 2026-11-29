@@ -1,4 +1,4 @@
-name: Build & Release Signed Android APK (Hoglabunia Voter App)
+name: Build & Release Signed Android APK (Auto-Version)
 
 on:
   push:
@@ -14,60 +14,53 @@ permissions:
 jobs:
   build-apk:
     name: Build & Publish Signed APK
-    if: github.repository == 'rahatshari/hoglabunia-union-voter'
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
+      - name: 📥 Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Calculate Auto-Incrementing App Version
+      - name: 🔢 Calculate Auto-Incrementing App Version
         id: version
         run: |
           VERSION_CODE=$((100 + ${{ github.run_number }}))
           VERSION_NAME="1.0.${{ github.run_number }}"
+          REPO_OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          REPO_NAME="${{ github.event.repository.name }}"
           echo "version_code=${VERSION_CODE}" >> $GITHUB_OUTPUT
           echo "version_name=${VERSION_NAME}" >> $GITHUB_OUTPUT
           cat <<EOF > public/version.json
           {
+            "appId": "union-voter-list-aistudio",
             "versionCode": ${VERSION_CODE},
             "versionName": "${VERSION_NAME}",
             "repo": "${{ github.repository }}",
-            "apkUrl": "https://github.com/${{ github.repository }}/releases/download/v${VERSION_NAME}/Hoglabunia-Voter-App-v${VERSION_NAME}.apk",
-            "releaseNotes": "ভার্সন v${VERSION_NAME} — ক্লিন ভোটার স্লিপ প্রিভিউ (আলাদা থার্মাল প্রিন্ট ও সাধারণ প্রিন্ট সেটিংস + ভোটার তথ্য এডিট), সংরক্ষিত অপশনে সংখ্যা ছাড়া ক্লিন ভিউ, ভোটার কার্ডের নতুন ৪-কলাম অ্যাকশন বার এবং দ্রুত লগইন যুক্ত।"
+            "pagesVersionUrl": "https://${REPO_OWNER}.github.io/${REPO_NAME}/version.json",
+            "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/Union-Voter-App.apk",
+            "releaseNotes": "ভার্সন v${VERSION_NAME} (বিল্ড #${{ github.run_number }}) — স্বয়ংক্রিয়ভাবে গিটহাব পুশ থেকে আপডেটকৃত।"
           }
           EOF
           cat public/version.json
 
-      - name: Setup Node.js 22
+      - name: 🟢 Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: 'npm'
 
-      - name: Auto-Deploy Firebase RTDB Rules (if FIREBASE_TOKEN is configured)
-        env:
-          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
-        run: |
-          if [ -n "$FIREBASE_TOKEN" ] && [ -f database.rules.json ]; then
-            npx --yes firebase-tools deploy --only database --project voter-ba30b --token "$FIREBASE_TOKEN" || true
-          fi
-
-      - name: Setup Java 17
+      - name: ☕ Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: 17
 
-      - name: Install Web Dependencies
-        run: |
-          npm install --no-audit --no-fund
-          node node_modules/esbuild/install.js 2>/dev/null || true
+      - name: 📦 Install Web Dependencies
+        run: npm install --no-audit --no-fund
 
-      - name: Build Web Production Bundle
+      - name: 🔨 Build Web Production Bundle
         run: npm run build
 
-      - name: Embed Web Assets into Android App
+      - name: 📂 Embed Web Assets into Android App
         run: |
           rm -rf android/app/src/main/assets/public
           mkdir -p android/app/src/main/assets/public
@@ -78,7 +71,7 @@ jobs:
           echo "Assets bundled successfully:"
           ls -la android/app/src/main/assets/public/
 
-      - name: Verify Deterministic Signing Keystore
+      - name: 🔐 Verify Deterministic Signing Keystore
         run: |
           if [ ! -s android/app/voter-release-key.p12 ] && [ -f android/app/voter-release-key.base64 ]; then
             base64 -d android/app/voter-release-key.base64 > android/app/voter-release-key.p12
@@ -98,59 +91,53 @@ jobs:
             -noprompt || cp android/app/voter-release-key.p12 android/app/voter-release-key.jks
           keytool -list -v -keystore android/app/voter-release-key.jks -storepass voter123456 | head -n 18
 
-      - name: Setup Gradle
+      - name: 🐘 Setup Gradle
         uses: gradle/actions/setup-gradle@v3
 
-      - name: Generate Gradle Wrapper
+      - name: ⚙️ Generate Gradle Wrapper
         working-directory: android
         run: |
           gradle wrapper --gradle-version 8.5
           chmod +x gradlew
 
-      - name: Build Signed APK (v${{ steps.version.outputs.version_name }})
+      - name: 🚀 Build Consistently Signed APK (v${{ steps.version.outputs.version_name }})
         working-directory: android
         run: |
           ./gradlew assembleRelease \
             -PversionCode=${{ steps.version.outputs.version_code }} \
             -PversionName=${{ steps.version.outputs.version_name }} \
             --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk ../Hoglabunia-Voter-App.apk
-          cp ../Hoglabunia-Voter-App.apk "../Hoglabunia-Voter-App-v${{ steps.version.outputs.version_name }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk ../Union-Voter-App.apk
+          cp ../Union-Voter-App.apk "../Union-Voter-App-v${{ steps.version.outputs.version_name }}.apk"
 
-      - name: Upload APK Artifacts
+      - name: 📤 Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Hoglabunia-Voter-App-v${{ steps.version.outputs.version_name }}
+          name: Union-Voter-App-v${{ steps.version.outputs.version_name }}
           path: |
-            Hoglabunia-Voter-App.apk
-            Hoglabunia-Voter-App-v${{ steps.version.outputs.version_name }}.apk
+            Union-Voter-App.apk
+            Union-Voter-App-v${{ steps.version.outputs.version_name }}.apk
             public/version.json
-          retention-days: 90
+          retention-days: 30
 
-      - name: Publish APK to GitHub Releases Automatically
+      - name: 🏷️ Publish APK to GitHub Releases Automatically on Push
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version_name }}
-          name: "হোগলাবুনিয়া ভোটার তালিকা APK v${{ steps.version.outputs.version_name }}"
+          name: "ইউনিয়ন ভোটার তালিকা APK v${{ steps.version.outputs.version_name }}"
           make_latest: true
           body: |
-            ## 📱 হোগলাবুনিয়া ভোটার তালিকা - Android APK (v${{ steps.version.outputs.version_name }})
-            - **অ্যাপের নাম:** হোগলাবুনিয়া ভোটার তালিকা (`com.voter.hoglabunia`)
-            - **ডিজাইন:** Material Design 3 (Material You)
-            - **ফায়ারবেস প্রজেক্ট:** `voter-ba30b`
+            <!-- APP_ID:union-voter-list-aistudio -->
+            ## 📱 ইউনিয়ন ভোটার তালিকা - Android APK (v${{ steps.version.outputs.version_name }})
             - **ভার্সন:** `v${{ steps.version.outputs.version_name }}` (Version Code: `${{ steps.version.outputs.version_code }}`)
+            - **সিগনেচার:** স্থায়ী রিলিজ সিগনেচার (পূর্বের অ্যাপ আনইন্সটল না করেই সরাসরি আপডেট হবে)
 
-            ### ✨ নতুন যা যা যুক্ত হয়েছে:
-            - **ক্লিন ভোটার স্লিপ পেজ ও আলাদা সেটিংস**: প্রিভিউ স্ক্রিনে শুধু **`⚙️ সেটিংস`** ও **`✏️ ভোটার তথ্য এডিট`** বাটন এবং থার্মাল প্রিন্ট ও সাধারণ প্রিন্টের জন্য সম্পূর্ণ আলাদা সেটিংস।
-            - **ভোটার কার্ডের নতুন ৪-কলাম অ্যাকশন ডক**: প্রত্যেক ভোটারের নিচে সমান মাপের সুন্দর **`ভোটার তথ্য`**, **`কপি`**, **`একসাথে`** ও **`ভোটার স্লিপ`** বাটন।
-            - **সংরক্ষিত অপশন ক্লিন ভিউ ও দ্রুত লগইন**: সংরক্ষিত অপশন থেকে বাড়তি সংখ্যা সরানো হয়েছে এবং লগইন আরও দ্রুত করা হয়েছে।
-
-            ### ⬇️ ডাউনলোড ও ইনস্টল করার নিয়ম:
-            1. নিচে Assets থেকে **`Hoglabunia-Voter-App.apk`** ডাউনলোড করুন (অথবা আগের অ্যাপের ভেতর থেকে সরাসরি **এখনই আপডেট করুন** বাটনে চাপ দিন)।
-            2. মোবাইলে APK ফাইলটি ওপেন করে **Install** বাটনে চাপ দিন।
+            ### ⬇️ ডাউনলোড ও আপডেট করার নিয়ম:
+            1. নিচে থেকে **`Union-Voter-App.apk`** ডাউনলোড করুন (অথবা অ্যাপের ভেতরে থাকা **এখনই আপডেট করুন** নোটিফিকেশনে চাপ দিন)।
+            2. মোবাইলে APK ফাইলটি ওপেন করে **Update / Install** বাটনে চাপ দিন।
           files: |
-            Hoglabunia-Voter-App.apk
-            Hoglabunia-Voter-App-v${{ steps.version.outputs.version_name }}.apk
+            Union-Voter-App.apk
+            Union-Voter-App-v${{ steps.version.outputs.version_name }}.apk
             public/version.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

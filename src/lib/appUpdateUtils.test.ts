@@ -1,13 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  APP_UPDATE_ID,
+  DEFAULT_LIVE_VERSION_URL,
+  DEFAULT_REPO,
   DEFAULT_UPDATE_PREFS,
   MANDATORY_UPDATE_GRACE_MS,
   clearUpdateGraceRecord,
   compareVersionStrings,
+  deriveGitHubPagesVersionUrl,
+  extractAppIdFromReleaseBody,
   formatBytesBengali,
   formatRemainingGraceBengali,
   getUpdateGraceStatus,
+  isReleaseMatchingApp,
   isRemoteVersionNewer,
   loadPendingUpdateCache,
   loadUpdateFirstSeen,
@@ -115,18 +121,26 @@ test('saveUpdatePrefs and loadUpdatePrefs persist preferences safely', () => {
   assert.equal(loadUpdatePrefs().autoCheckEnabled, true);
 });
 
-test('normalizeGitHubRelease and normalizeVersionJson handle release payloads cleanly', () => {
-  const gh = normalizeGitHubRelease({
-    tag_name: 'v1.0.12',
-    body: 'New features added',
-    assets: [{ name: 'Union-Voter-App.apk', browser_download_url: 'https://gh.test/app.apk' }],
-  });
+test('normalizeGitHubRelease and normalizeVersionJson handle release payloads and appId markers cleanly', () => {
+  const gh = normalizeGitHubRelease(
+    {
+      tag_name: 'v1.0.12',
+      body: `<!-- APP_ID:${APP_UPDATE_ID} -->\nNew features added`,
+      assets: [{ name: 'Union-Voter-App.apk', browser_download_url: 'https://gh.test/app.apk' }],
+    },
+    'owner/my-separate-repo'
+  );
   assert.ok(gh);
   assert.equal(gh.versionCode, 112);
   assert.equal(gh.versionName, '1.0.12');
   assert.equal(gh.apkUrl, 'https://gh.test/app.apk');
+  assert.equal(gh.appId, APP_UPDATE_ID);
+  assert.equal(gh.repo, 'owner/my-separate-repo');
+  assert.equal(gh.releaseNotes, 'New features added');
 
   const jsonVer = normalizeVersionJson({
+    appId: APP_UPDATE_ID,
+    repo: 'owner/my-separate-repo',
     versionCode: 114,
     versionName: '1.0.14',
     releaseNotes: 'Hotfix',
@@ -134,6 +148,94 @@ test('normalizeGitHubRelease and normalizeVersionJson handle release payloads cl
   assert.ok(jsonVer);
   assert.equal(jsonVer.versionCode, 114);
   assert.equal(jsonVer.versionName, '1.0.14');
+  assert.equal(jsonVer.appId, APP_UPDATE_ID);
+});
+
+test('app update isolation blocks hardcoded external repos and rejects cross-app releases', () => {
+  // Never hardcode external/cloned repo fallback URLs
+  assert.equal(DEFAULT_REPO, '');
+  assert.equal(DEFAULT_LIVE_VERSION_URL, '');
+
+  // GitHub Pages URL is derived solely from configured repo slug
+  assert.equal(
+    deriveGitHubPagesVersionUrl('MyUser/Separate-App'),
+    'https://myuser.github.io/Separate-App/version.json'
+  );
+  assert.equal(deriveGitHubPagesVersionUrl(''), '');
+  assert.equal(deriveGitHubPagesVersionUrl('invalid-slug'), '');
+
+  // APP_ID extraction from release notes
+  assert.equal(
+    extractAppIdFromReleaseBody('<!-- APP_ID:union-voter-list-aistudio -->\nRelease body'),
+    'union-voter-list-aistudio'
+  );
+  assert.equal(extractAppIdFromReleaseBody('Untagged release from cloned Antigravity app'), '');
+
+  // Matching appId + repo passes
+  assert.equal(
+    isReleaseMatchingApp(
+      {
+        versionCode: 120,
+        versionName: '1.0.20',
+        apkUrl: 'https://example.com/a.apk',
+        releaseNotes: 'Own update',
+        appId: APP_UPDATE_ID,
+        repo: 'owner/app-one',
+      },
+      APP_UPDATE_ID,
+      'owner/app-one'
+    ),
+    true
+  );
+
+  // Untagged release (e.g. from legacy/cloned app) is REJECTED
+  assert.equal(
+    isReleaseMatchingApp(
+      {
+        versionCode: 999,
+        versionName: '9.9.9',
+        apkUrl: 'https://example.com/other.apk',
+        releaseNotes: 'Cloned app update',
+      },
+      APP_UPDATE_ID,
+      'owner/app-one'
+    ),
+    false
+  );
+
+  // Different appId is REJECTED
+  assert.equal(
+    isReleaseMatchingApp(
+      {
+        versionCode: 999,
+        versionName: '9.9.9',
+        apkUrl: 'https://example.com/other.apk',
+        releaseNotes: 'Antigravity app update',
+        appId: 'antigravity-cloned-app',
+        repo: 'owner/app-one',
+      },
+      APP_UPDATE_ID,
+      'owner/app-one'
+    ),
+    false
+  );
+
+  // Different repo is REJECTED
+  assert.equal(
+    isReleaseMatchingApp(
+      {
+        versionCode: 999,
+        versionName: '9.9.9',
+        apkUrl: 'https://example.com/other.apk',
+        releaseNotes: 'Other repo update',
+        appId: APP_UPDATE_ID,
+        repo: 'owner/other-repo',
+      },
+      APP_UPDATE_ID,
+      'owner/app-one'
+    ),
+    false
+  );
 });
 
 test('getUpdateGraceStatus allows 3 hours grace then enforces mandatory update', () => {
@@ -143,6 +245,8 @@ test('getUpdateGraceStatus allows 3 hours grace then enforces mandatory update',
     versionName: '1.0.20',
     apkUrl: 'https://gh.test/v1.0.20.apk',
     releaseNotes: 'Mandatory update after 3h',
+    appId: APP_UPDATE_ID,
+    repo: 'owner/app-one',
   };
 
   const t0 = 1_700_000_000_000;
@@ -177,13 +281,14 @@ test('getUpdateGraceStatus allows 3 hours grace then enforces mandatory update',
   assert.equal(after3h1m.isMandatory, true);
   assert.equal(after3h1m.remainingMs, 0);
 
-  // Verify pending update cache is persisted and clears cleanly
-  assert.equal(loadPendingUpdateCache()?.versionName, '1.0.20');
-  assert.equal(loadUpdateFirstSeen()?.firstDetectedAt, t0);
+  // Verify pending update cache returns for matching app & purges on cross-app mismatch
+  assert.equal(loadPendingUpdateCache(APP_UPDATE_ID, 'owner/app-one')?.versionName, '1.0.20');
+  assert.equal(loadPendingUpdateCache(APP_UPDATE_ID, 'owner/different-repo'), null);
+  assert.equal(loadUpdateFirstSeen(), null);
+
   clearUpdateGraceRecord();
   savePendingUpdateCache(null);
   assert.equal(loadPendingUpdateCache(), null);
-  assert.equal(loadUpdateFirstSeen(), null);
 });
 
 test('formatRemainingGraceBengali and formatBytesBengali render clear Bengali labels', () => {
@@ -191,74 +296,5 @@ test('formatRemainingGraceBengali and formatBytesBengali render clear Bengali la
   assert.equal(formatRemainingGraceBengali(2 * 60 * 60 * 1000 + 45 * 60 * 1000), '২ ঘণ্টা ৪৫ মিনিট বাকি');
   assert.equal(formatBytesBengali(0), '০ KB');
   assert.equal(formatBytesBengali(5 * 1024 * 1024), '৫.০ MB');
-});
-
-
-test('normalizeApkDownloadUrl converts Google Drive and Dropbox share links into direct binary download URLs', async () => {
-  const { normalizeApkDownloadUrl } = await import('./appUpdateUtils');
-  assert.equal(
-    normalizeApkDownloadUrl('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUv/view?usp=sharing'),
-    'https://drive.usercontent.google.com/download?id=1AbCdEfGhIjKlMnOpQrStUv&export=download&confirm=t'
-  );
-  assert.equal(
-    normalizeApkDownloadUrl('https://drive.google.com/open?id=9XyZ12345'),
-    'https://drive.usercontent.google.com/download?id=9XyZ12345&export=download&confirm=t'
-  );
-  assert.equal(
-    normalizeApkDownloadUrl('https://www.dropbox.com/scl/fi/abc/Hoglabunia-Voter-App.apk?rlkey=xyz&dl=0'),
-    'https://www.dropbox.com/scl/fi/abc/Hoglabunia-Voter-App.apk?rlkey=xyz&dl=1'
-  );
-});
-
-test('pickNewestRemoteRelease chooses the strictly newest version across GitHub and RTDB sources', async () => {
-  const { pickNewestRemoteRelease } = await import('./appUpdateUtils');
-  const staleRtdb = {
-    versionCode: 104,
-    versionName: '1.0.4',
-    apkUrl: 'https://example.com/old.apk',
-    releaseNotes: 'Old RTDB',
-  };
-  const freshGithub = {
-    versionCode: 106,
-    versionName: '1.0.6',
-    apkUrl: 'https://github.com/rahatshari/hoglabunia-union-voter/releases/download/v1.0.6/Hoglabunia-Voter-App-v1.0.6.apk',
-    releaseNotes: 'New public GitHub release',
-  };
-  const winner = pickNewestRemoteRelease([staleRtdb, freshGithub, null]);
-  assert.ok(winner);
-  assert.equal(winner.versionName, '1.0.6');
-  assert.equal(winner.versionCode, 106);
-});
-
-test('normalizeVersionJson rejects version manifests from a different repository to prevent cross-app updates', async () => {
-  const { normalizeVersionJson, buildLiveVersionUrl } = await import('./appUpdateUtils');
-
-  assert.equal(
-    buildLiveVersionUrl('rahatshari/Voter-for-hoglabunia'),
-    'https://rahatshari.github.io/Voter-for-hoglabunia/version.json'
-  );
-
-  // Manifest from hoglabunia-union-voter MUST be rejected when installed app repo is Voter-for-hoglabunia
-  const rejected = normalizeVersionJson(
-    {
-      versionCode: 110,
-      versionName: '1.0.10',
-      repo: 'rahatshari/hoglabunia-union-voter',
-    },
-    'rahatshari/Voter-for-hoglabunia'
-  );
-  assert.equal(rejected, null);
-
-  // Matching repo succeeds
-  const accepted = normalizeVersionJson(
-    {
-      versionCode: 110,
-      versionName: '1.0.10',
-      repo: 'rahatshari/hoglabunia-union-voter',
-    },
-    'rahatshari/hoglabunia-union-voter'
-  );
-  assert.ok(accepted);
-  assert.equal(accepted.versionName, '1.0.10');
 });
 

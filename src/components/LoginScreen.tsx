@@ -1,115 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import {
-  Eye,
-  EyeOff,
-  Lock,
-  LogIn,
-  Mail,
-  RefreshCw,
-  ShieldCheck,
-} from 'lucide-react';
-import { sendPasswordResetEmail, signInWithEmailAndPassword, signOut } from 'firebase/auth';
-import { FIREBASE_WEB_API_KEY, auth } from '../lib/firebase';
-import { safeLocalRemove, safeLocalSet } from '../lib/safeStorage';
+import { signInWithEmailAndPassword, sendPasswordResetEmail, signOut } from 'firebase/auth';
+import { auth } from '../lib/firebase';
+import { recordSuccessfulLoginTimestamp } from '../lib/sessionExpiryUtils';
 
 interface LoginScreenProps {
   onLoginSuccess: (email: string) => void;
   initialMessage?: { text: string; isError: boolean } | null;
-}
-
-function isCredentialFailureCode(code: string): boolean {
-  const c = code.toLowerCase();
-  return (
-    c.includes('invalid-credential') ||
-    c.includes('invalid-login-credentials') ||
-    c.includes('invalid_login_credentials') ||
-    c.includes('user-not-found') ||
-    c.includes('email_not_found') ||
-    c.includes('wrong-password') ||
-    c.includes('invalid_password') ||
-    c.includes('invalid-email') ||
-    c.includes('invalid_email') ||
-    c.includes('too-many-requests') ||
-    c.includes('too_many_attempts') ||
-    c.includes('user-disabled') ||
-    c.includes('user_disabled')
-  );
-}
-
-function mapFirebaseErrorMessage(codeOrMsg: string): string {
-  const c = codeOrMsg.toLowerCase();
-  if (
-    c.includes('invalid-credential') ||
-    c.includes('invalid-login-credentials') ||
-    c.includes('invalid_login_credentials') ||
-    c.includes('user-not-found') ||
-    c.includes('email_not_found') ||
-    c.includes('wrong-password') ||
-    c.includes('invalid_password')
-  ) {
-    return 'ইমেইল বা পাসওয়ার্ড সঠিক নয়। পাসওয়ার্ড মনে না থাকলে নিচে "পাসওয়ার্ড ভুলে গেছেন?" বাটনে চাপুন।';
-  }
-  if (c.includes('invalid-email') || c.includes('invalid_email')) {
-    return 'ইমেইলের ফরম্যাট সঠিক নয়। যেমন: user@gmail.com';
-  }
-  if (c.includes('too-many-requests') || c.includes('too_many_attempts')) {
-    return 'বারবার ভুল পাসওয়ার্ড দেওয়ার কারণে সাময়িকভাবে বন্ধ আছে। কিছুক্ষণ পর আবার চেষ্টা করুন অথবা পাসওয়ার্ড রিসেট করুন।';
-  }
-  if (c.includes('user-disabled') || c.includes('user_disabled')) {
-    return 'এই অ্যাকাউন্টটি নিষ্ক্রিয় করা হয়েছে। অ্যাডমিনের সাথে যোগাযোগ করুন।';
-  }
-  if (c.includes('network')) {
-    return 'ইন্টারনেট সংযোগে সমস্যা দেখা দিয়েছে। সংযোগ চেক করে আবার চেষ্টা করুন।';
-  }
-  return `লগইন ব্যর্থ হয়েছে (${codeOrMsg})। অনুগ্রহ করে পুনরায় চেষ্টা করুন।`;
-}
-
-async function verifyPasswordViaFirebaseRest(
-  email: string,
-  password: string
-): Promise<{ email: string }> {
-  // 1. Try local/backend proxy first (works even if browser iframe blocks cross-origin googleapis)
-  try {
-    const srvRes = await fetch('/api/auth/firebase-login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
-    });
-    const ct = srvRes.headers.get('content-type') || '';
-    if (ct.includes('application/json')) {
-      const srvJson = await srvRes.json();
-      if (srvRes.ok && srvJson.success) {
-        return { email: srvJson.email || email };
-      }
-      if (srvJson?.errorCode && srvJson.errorCode !== 'NETWORK_ERROR') {
-        const err: any = new Error(srvJson.errorCode);
-        err.code = srvJson.errorCode;
-        throw err;
-      }
-    }
-  } catch (e: any) {
-    if (e?.code && isCredentialFailureCode(e.code)) {
-      throw e;
-    }
-  }
-
-  // 2. Direct Google Identity Toolkit REST call (works in Android APK & static hosting)
-  const directRes = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_WEB_API_KEY}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, returnSecureToken: true }),
-    }
-  );
-  const directJson = await directRes.json();
-  if (!directRes.ok || directJson?.error) {
-    const code = directJson?.error?.message || 'INVALID_LOGIN_CREDENTIALS';
-    const err: any = new Error(code);
-    err.code = code;
-    throw err;
-  }
-  return { email: directJson.email || email };
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
@@ -135,14 +31,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   const handleLogin = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setStatusMessage({
-        text: 'লগইন করার জন্য সক্রিয় ইন্টারনেট সংযোগ প্রয়োজন। অনুগ্রহ করে মোবাইল ডাটা বা ওয়াইফাই চালু করুন।',
-        isError: true,
-      });
-      return;
-    }
-
     const cleanEmail = email.trim().toLowerCase();
     const cleanPassword = password.trim();
 
@@ -152,231 +40,184 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
 
     setLoading(true);
-    setStatusMessage({ text: 'ইন্টারনেট ও অ্যাকাউন্ট যাচাই করা হচ্ছে...', isError: false });
+    setStatusMessage({ text: 'লগইন করা হচ্ছে...', isError: false });
     setUnauthorizedDomain(null);
 
     try {
-      // Pre-check server/local block status if reachable (strict 1.5s timeout)
+      // Check block status from server or client store on GitHub Pages
       try {
-        const ctrl = new AbortController();
-        const preTimer = setTimeout(() => ctrl.abort(), 1500);
-        const checkRes = await fetch(
-          `/api/auth/check-status?email=${encodeURIComponent(cleanEmail)}`,
-          { signal: ctrl.signal }
-        ).finally(() => clearTimeout(preTimer));
+        const checkRes = await fetch(`/api/auth/check-status?email=${encodeURIComponent(cleanEmail)}`);
         const ct = checkRes.headers.get('content-type') || '';
         if (checkRes.ok && ct.includes('application/json')) {
           const checkJson = await checkRes.json();
           if (checkJson.isBlocked) {
             setLoading(false);
             setStatusMessage({
-              text: 'আপনার অ্যাকাউন্টটি অ্যাডমিন কর্তৃক সাময়িকভাবে ব্লক করা হয়েছে। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।',
+              text: '⚠️ আপনার অ্যাকাউন্টটি অ্যাডমিন কর্তৃক সাময়িকভাবে ব্লক করা হয়েছে। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।',
               isError: true,
             });
             return;
           }
         } else {
+          // GitHub Pages client store check
           const { loadStoredUsers } = await import('../lib/clientAdminStore');
           const clientUsers = loadStoredUsers();
           if (clientUsers[cleanEmail]?.status === 'blocked') {
             setLoading(false);
             setStatusMessage({
-              text: 'আপনার অ্যাকাউন্টটি অ্যাডমিন কর্তৃক সাময়িকভাবে ব্লক করা হয়েছে। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।',
+              text: '⚠️ আপনার অ্যাকাউন্টটি অ্যাডমিন কর্তৃক সাময়িকভাবে ব্লক করা হয়েছে। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।',
               isError: true,
             });
             return;
           }
         }
-      } catch {
-        // Network pre-check optional
+      } catch (checkErr) {
+        console.warn('Block check bypassed due to network:', checkErr);
       }
 
-      // Prepare single session ID safely BEFORE sign-in
-      const preSessionId =
-        'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10);
-      safeLocalSet('voter_device_session_id', preSessionId);
+      const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
+      const loggedEmail = userCredential.user.email || cleanEmail;
 
-      let sdkSucceeded = false;
-      let loggedEmail = cleanEmail;
-
+      // Check real-time Firebase Cloud block & maintenance lock immediately after auth token is ready
       try {
-        const SDK_TIMEOUT = Symbol('sdk_timeout');
-        const sdkResult = await Promise.race([
-          signInWithEmailAndPassword(auth, cleanEmail, cleanPassword),
-          new Promise<typeof SDK_TIMEOUT>((resolve) =>
-            setTimeout(() => resolve(SDK_TIMEOUT), 2500)
-          ),
-        ]);
-
-        if (sdkResult !== SDK_TIMEOUT) {
-          sdkSucceeded = true;
-          loggedEmail = sdkResult.user.email || cleanEmail;
-        }
-      } catch (sdkErr: any) {
-        const sdkCode = String(sdkErr?.code || sdkErr?.message || '');
-        // If password/email is genuinely wrong, fail immediately with clear Bangla message
-        if (isCredentialFailureCode(sdkCode)) {
-          safeLocalRemove('voter_device_session_id');
-          setLoading(false);
-          setStatusMessage({ text: mapFirebaseErrorMessage(sdkCode), isError: true });
-          return;
-        }
-        // Otherwise (e.g. preview iframe storage/CORS/unauthorized-domain), fall through to official Firebase REST verification!
-        console.warn('Firebase SDK signIn fallback to REST:', sdkCode);
-      }
-
-      const runBoundedCloudCheck = async (targetEmail: string) => {
         const { checkCloudAccessForUser } = await import('../lib/cloudStore');
-        return Promise.race([
-          checkCloudAccessForUser(targetEmail),
-          new Promise<{ isBlocked: boolean; maintenanceBlocked: boolean; maintenanceMessage?: string }>((resolve) =>
-            setTimeout(() => resolve({ isBlocked: false, maintenanceBlocked: false }), 2200)
-          ),
-        ]);
-      };
-
-      if (!sdkSucceeded) {
-        const restVerified = await verifyPasswordViaFirebaseRest(cleanEmail, cleanPassword);
-        loggedEmail = restVerified.email;
-
-        // Check cloud/server block status with strict timeout when using REST fallback
-        try {
-          const cloudCheck = await runBoundedCloudCheck(loggedEmail);
-          if (cloudCheck.isBlocked) {
-            safeLocalRemove('voter_device_session_id');
-            setLoading(false);
-            setStatusMessage({
-              text: 'আপনার অ্যাকাউন্টটি অ্যাডমিন কর্তৃক সাময়িকভাবে ব্লক করা হয়েছে।',
-              isError: true,
-            });
-            return;
-          }
-          if (cloudCheck.maintenanceBlocked) {
-            safeLocalRemove('voter_device_session_id');
-            setLoading(false);
-            setStatusMessage({
-              text:
-                cloudCheck.maintenanceMessage ||
-                'সিস্টেম রক্ষণাবেক্ষণের কাজ চলছে। অনুগ্রহ করে কিছুক্ষণ পর চেষ্টা করুন।',
-              isError: true,
-            });
-            return;
-          }
-        } catch {}
-
-        safeLocalSet('voter_verified_auth_email', loggedEmail);
-        setLoading(false);
-        onLoginSuccess(loggedEmail);
-        return;
-      }
-
-      // SDK succeeded! Verify cloud access with strict timeout
-      try {
-        const cloudCheck = await runBoundedCloudCheck(loggedEmail);
+        const cloudCheck = await checkCloudAccessForUser(loggedEmail);
         if (cloudCheck.isBlocked) {
-          safeLocalRemove('voter_device_session_id');
-          safeLocalRemove('voter_verified_auth_email');
-          await signOut(auth).catch(() => {});
+          await signOut(auth);
           setLoading(false);
           setStatusMessage({
-            text: 'আপনার অ্যাকাউন্টটি অ্যাডমিন কর্তৃক সাময়িকভাবে ব্লক করা হয়েছে।',
+            text: '⚠️ আপনার অ্যাকাউন্টটি অ্যাডমিন কর্তৃক সাময়িকভাবে ব্লক করা হয়েছে। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।',
             isError: true,
           });
           return;
         }
         if (cloudCheck.maintenanceBlocked) {
-          safeLocalRemove('voter_device_session_id');
-          safeLocalRemove('voter_verified_auth_email');
-          await signOut(auth).catch(() => {});
+          await signOut(auth);
           setLoading(false);
           setStatusMessage({
-            text:
-              cloudCheck.maintenanceMessage ||
-              'সিস্টেম রক্ষণাবেক্ষণের কাজ চলছে। অনুগ্রহ করে কিছুক্ষণ পর চেষ্টা করুন।',
+            text: `🔧 ${cloudCheck.maintenanceMessage || 'সিস্টেম রক্ষণাবেক্ষণের কাজ চলছে। অনুগ্রহ করে কিছুক্ষণ পর চেষ্টা করুন।'}`,
             isError: true,
           });
           return;
         }
-      } catch {}
+      } catch (cloudCheckErr) {
+        console.warn('Cloud access check notice:', cloudCheckErr);
+      }
 
-      safeLocalSet('voter_verified_auth_email', loggedEmail);
-      setLoading(false);
+      const newSessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10);
+      localStorage.setItem('voter_device_session_id', newSessionId);
+
+      const ua = navigator.userAgent;
+      let detectedDevice = 'Mobile Web';
+      if (/Android/i.test(ua)) detectedDevice = 'Android Mobile';
+      else if (/iPhone|iPad|iPod/i.test(ua)) detectedDevice = 'iOS Device';
+      else if (/Windows/i.test(ua)) detectedDevice = 'Windows PC';
+      else if (/Macintosh/i.test(ua)) detectedDevice = 'Mac Computer';
+
+      try {
+        const regRes = await fetch('/api/session/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: loggedEmail,
+            sessionId: newSessionId,
+            deviceName: detectedDevice,
+          }),
+        });
+
+        if (regRes.status === 403) {
+          await signOut(auth);
+          setLoading(false);
+          setStatusMessage({
+            text: '⚠️ আপনার অ্যাকাউন্টটি অ্যাডমিন কর্তৃক সাময়িকভাবে ব্লক করা হয়েছে। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।',
+            isError: true,
+          });
+          return;
+        }
+      } catch (err) {
+        console.warn('Session registration sync:', err);
+      }
+
+      recordSuccessfulLoginTimestamp(loggedEmail);
       onLoginSuccess(loggedEmail);
     } catch (error: any) {
-      safeLocalRemove('voter_device_session_id');
+      console.warn('Login error code:', error?.code);
       setLoading(false);
-      const code = String(error?.code || error?.message || '');
+
+      let errMsg = 'লগইন ব্যর্থ হয়েছে। ইমেইল বা পাসওয়ার্ড সঠিক নয়।';
+      const code = error?.code || '';
+
       if (code === 'auth/unauthorized-domain') {
         setUnauthorizedDomain(window.location.hostname);
-        setStatusMessage({
-          text: `ফায়ারবেসে এই ডোমেনটি (${window.location.hostname}) অনুমোদন করা নেই।`,
-          isError: true,
-        });
-        return;
+        errMsg = `ফায়ারবেসে এই ডোমেনটি (${window.location.hostname}) অনুমোদন করা নেই। নিচের নির্দেশিকা অনুযায়ী ডোমেনটি যুক্ত করুন।`;
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/user-not-found' ||
+        code === 'auth/wrong-password'
+      ) {
+        errMsg =
+          'ইমেইল বা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে পুনরায় সতর্কতার সাথে টাইপ করুন (বড়/ছোট হাতের অক্ষর ও বাড়তি স্পেস খেয়াল করুন)।';
+      } else if (code === 'auth/invalid-email') {
+        errMsg = 'ইমেইলের ফরম্যাট সঠিক নয়। যেমন: user@gmail.com';
+      } else if (code === 'auth/too-many-requests') {
+        errMsg =
+          'বারবার ভুল পাসওয়ার্ড দেওয়ার কারণে অ্যাকাউন্টটি সাময়িকভাবে বন্ধ আছে। কিছুক্ষণ পর আবার চেষ্টা করুন।';
+      } else if (code === 'auth/network-request-failed') {
+        errMsg = 'ইন্টারনেট সংযোগে সমস্যা দেখা দিয়েছে। ইন্টারনেট চেক করে আবার চেষ্টা করুন।';
+      } else if (error?.message) {
+        errMsg = `ত্রুটি: ${error.message}`;
       }
-      setStatusMessage({ text: mapFirebaseErrorMessage(code), isError: true });
+
+      setStatusMessage({ text: errMsg, isError: true });
     }
   };
 
   const handleResetPassword = async () => {
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = email.trim();
     if (!cleanEmail) {
-      setStatusMessage({ text: 'দয়া করে আপনার ইমেইলটি আগে বক্সে লিখুন!', isError: true });
+      setStatusMessage({ text: 'দয়া করে আপনার ইমেইলটি বক্সে লিখুন!', isError: true });
       return;
     }
 
     try {
       await sendPasswordResetEmail(auth, cleanEmail);
       setStatusMessage({
-        text: 'পাসওয়ার্ড রিসেট লিঙ্ক আপনার ইমেইলে পাঠানো হয়েছে! ইনবক্স ও স্প্যাম ফোল্ডার চেক করুন।',
+        text: 'পাসওয়ার্ড রিসেট লিঙ্ক আপনার ইমেইলে পাঠানো হয়েছে! স্প্যাম ফোল্ডারও চেক করুন।',
         isError: false,
       });
-    } catch {
-      try {
-        const res = await fetch('/api/auth/firebase-reset', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: cleanEmail }),
-        });
-        if (res.ok) {
-          setStatusMessage({
-            text: 'পাসওয়ার্ড রিসেট লিঙ্ক আপনার ইমেইলে পাঠানো হয়েছে! ইনবক্স ও স্প্যাম ফোল্ডার চেক করুন।',
-            isError: false,
-          });
-          return;
-        }
-      } catch {}
-      setStatusMessage({
-        text: 'পাসওয়ার্ড রিসেট লিঙ্ক পাঠানো ব্যর্থ হয়েছে। সঠিক ইমেইল দিয়ে আবার চেষ্টা করুন।',
-        isError: true,
-      });
+    } catch (error: any) {
+      let errMsg = 'পাসওয়ার্ড রিসেট লিঙ্ক পাঠানো ব্যর্থ হয়েছে।';
+      if (error?.code === 'auth/user-not-found') {
+        errMsg = 'এই ইমেইল দিয়ে কোনো অ্যাকাউন্ট পাওয়া যায়নি!';
+      } else if (error?.code === 'auth/invalid-email') {
+        errMsg = 'ইমেইলটি সঠিক নয়।';
+      }
+      setStatusMessage({ text: errMsg, isError: true });
     }
   };
 
   return (
-    <div className="min-h-screen m3-surface flex items-center justify-center p-4">
-      <div className="m3-card-elevated w-full max-w-sm p-7 sm:p-8 rounded-[28px] animate-m3-scale">
+    <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+      <div className="bg-white w-full max-w-sm p-7 sm:p-8 rounded-3xl shadow-xl border border-slate-100">
         <div className="text-center mb-6">
           <img
             src="./logo.png"
-            alt="ইউনিয়ন ভোটার তালিকা লোগো"
-            className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl mx-auto mb-4 object-contain shadow-md border-2 border-[var(--md-primary-container)] p-2 bg-white transition-transform duration-200 hover:scale-105"
+            alt="Logo"
+            className="w-28 h-28 sm:w-32 sm:h-32 rounded-full mx-auto mb-4 object-contain shadow-md border-2 border-indigo-100 p-1 bg-white ring-4 ring-indigo-50/80 transition-transform duration-200 hover:scale-105"
             onError={(e) => {
               (e.target as HTMLElement).style.display = 'none';
             }}
           />
-          <h1 className="text-2xl font-black tracking-tight">স্বাগতম</h1>
-          <p className="text-[var(--md-on-surface-variant)] text-xs sm:text-sm mt-1">
-            হোগলাবুনিয়া ভোটার তালিকায় নিরাপদে লগইন করুন
-          </p>
+          <h2 className="text-2xl font-black text-slate-800 tracking-tight">স্বাগতম</h2>
+          <p className="text-slate-500 text-sm mt-1">ইউনিয়ন ভোটার তালিকায় প্রবেশ করুন</p>
         </div>
 
         {statusMessage && (
           <div
-            className={`p-3.5 rounded-2xl text-xs mb-4 text-center leading-relaxed font-semibold ${
+            className={`p-3 rounded-xl text-xs mb-3 text-center leading-relaxed font-medium ${
               statusMessage.isError
-                ? 'bg-[var(--md-error-container)] text-[var(--md-on-error-container)]'
-                : 'm3-tonal-container'
+                ? 'bg-red-50 text-red-700 border border-red-200'
+                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
             }`}
           >
             {statusMessage.text}
@@ -384,15 +225,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         )}
 
         {unauthorizedDomain && (
-          <div className="mb-5 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-left text-xs text-amber-950 space-y-2.5">
-            <div className="flex items-center gap-2 font-bold">
-              <ShieldCheck className="w-4 h-4 shrink-0" />
+          <div className="mb-5 p-4 rounded-xl bg-amber-50 border border-amber-200 text-left text-xs text-amber-900 space-y-2.5">
+            <div className="flex items-center gap-2 font-bold text-amber-950">
+              <span className="text-base">🔐</span>
               <span>ফায়ারবেস অনুমোদিত ডোমেন পারমিশন দিন</span>
             </div>
-            <div className="flex items-center justify-between bg-white border border-amber-300 rounded-xl p-2 font-mono text-[11px]">
-              <span className="truncate select-all font-semibold text-slate-800">
-                {unauthorizedDomain}
-              </span>
+            <p className="text-[11px] leading-relaxed text-amber-800">
+              ফায়ারবেসের নিরাপত্তা নিয়মের কারণে নতুন হোস্টিং ডোমেনটিতে লগইন চালু করতে নিচের ডোমেনটি অনুমতি দিতে হবে:
+            </p>
+            <div className="flex items-center justify-between bg-white border border-amber-300 rounded-lg p-2 font-mono text-[11px]">
+              <span className="truncate select-all font-semibold text-slate-800">{unauthorizedDomain}</span>
               <button
                 type="button"
                 onClick={() => {
@@ -400,32 +242,50 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   setCopiedDomain(true);
                   setTimeout(() => setCopiedDomain(false), 2500);
                 }}
-                className="ml-2 px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-lg font-sans text-[11px] font-bold cursor-pointer transition shrink-0"
+                className="ml-2 px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded font-sans text-[11px] font-bold cursor-pointer transition shrink-0"
               >
-                {copiedDomain ? 'কপি হয়েছে' : 'কপি করুন'}
+                {copiedDomain ? '✓ কপি হয়েছে' : 'কপি করুন'}
               </button>
+            </div>
+            <div className="space-y-1 text-[11px] text-amber-900 pt-1">
+              <p className="font-bold">অনুমোদন দেওয়ার ধাপসমূহ:</p>
+              <ol className="list-decimal list-inside space-y-1 pl-1">
+                <li>Firebase Console-এ আপনার <strong className="font-bold">voter-apps-14962</strong> প্রজেক্টে যান।</li>
+                <li>বাম পাশের মেনু থেকে <strong className="font-bold">Authentication</strong> &gt; <strong className="font-bold">Settings</strong> ট্যাবে যান।</li>
+                <li><strong className="font-bold">Authorized domains</strong> অপশনে গিয়ে <strong className="font-bold">Add domain</strong> বাটনে চাপ দিন।</li>
+                <li>কপি করা ডোমেনটি পেস্ট করে <strong className="font-bold">Save</strong> করলেই সাথে সাথে লগইন কার্যকর হবে।</li>
+              </ol>
+            </div>
+            <div className="pt-1.5 text-center">
+              <a
+                href="https://console.firebase.google.com/project/voter-apps-14962/authentication/settings"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-xs shadow-xs transition"
+              >
+                <span>ফায়ারবেস কনসোলে যান</span>
+                <span>↗</span>
+              </a>
             </div>
           </div>
         )}
 
-        <form onSubmit={handleLogin} className="space-y-3.5">
-          <div className="relative">
-            <Mail className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <form onSubmit={handleLogin} className="space-y-4">
+          <div>
             <input
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="আপনার ইমেইল অ্যাড্রেস"
+              placeholder="আপনার ইমেইল"
               required
               autoComplete="email"
               autoCapitalize="none"
               spellCheck="false"
-              className="m3-input w-full !pl-10 !py-3 !rounded-2xl !text-sm"
+              className="w-full px-4 py-3 border border-slate-300 rounded-xl text-sm focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100 transition"
             />
           </div>
 
           <div className="relative">
-            <Lock className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type={showPassword ? 'text' : 'password'}
               value={password}
@@ -434,15 +294,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               required
               autoComplete="current-password"
               autoCapitalize="none"
-              className="m3-input w-full !pl-10 !pr-11 !py-3 !rounded-2xl !text-sm"
+              className="w-full px-4 py-3 pr-12 border border-slate-300 rounded-xl text-sm focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100 transition"
             />
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 m3-icon-btn !w-8 !h-8"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1 text-base cursor-pointer"
               title="পাসওয়ার্ড দেখুন/লুকান"
             >
-              {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              {showPassword ? '🙈' : '👁️'}
             </button>
           </div>
 
@@ -450,7 +310,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <button
               type="button"
               onClick={handleResetPassword}
-              className="text-xs text-[var(--md-primary)] hover:underline font-bold cursor-pointer"
+              className="text-xs text-indigo-600 hover:text-indigo-800 hover:underline font-medium cursor-pointer"
             >
               পাসওয়ার্ড ভুলে গেছেন?
             </button>
@@ -459,21 +319,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <button
             type="submit"
             disabled={loading}
-            className="w-full m3-btn-filled py-3.5 text-sm inline-flex items-center justify-center gap-2 shadow-sm"
+            className="w-full py-3.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white rounded-xl text-sm font-bold cursor-pointer transition shadow-md hover:shadow-lg shadow-indigo-500/20"
           >
-            <LogIn className="w-4 h-4" />
-            <span>{loading ? 'লগইন করা হচ্ছে...' : 'লগইন করুন'}</span>
+            {loading ? 'লগইন করা হচ্ছে...' : 'লগইন করুন'}
           </button>
         </form>
 
-        <div className="mt-5 pt-4 border-t border-[var(--md-outline-variant)]/50 flex items-center justify-center">
+        <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-center">
           <button
             type="button"
             onClick={() => window.dispatchEvent(new Event('voter_open_update_modal'))}
-            className="text-xs text-[var(--md-on-surface-variant)] hover:text-[var(--md-primary)] font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+            className="text-xs text-slate-500 hover:text-indigo-700 font-semibold flex items-center gap-1.5 cursor-pointer transition"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>অ্যাপ আপডেট ও সেটিংস</span>
+            <span>🔄</span>
+            <span>অ্যাপ আপডেট ও অটো-আপডেট সেটিংস</span>
           </button>
         </div>
       </div>

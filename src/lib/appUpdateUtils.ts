@@ -6,9 +6,11 @@ import {
 } from '../types';
 import { convertToBengaliNumbers } from './bengaliUtils';
 
-export const DEFAULT_REPO = 'rahatshari/hoglabunia-union-voter';
-export const DEFAULT_LIVE_VERSION_URL =
-  'https://rahatshari.github.io/hoglabunia-union-voter/version.json';
+// Unique identity for THIS standalone app so updates from any cloned/other app are strictly rejected
+export const APP_UPDATE_ID = 'union-voter-list-aistudio';
+// No hardcoded cross-app repository or GitHub Pages fallback URL — updates only come from this app's own deployed repo
+export const DEFAULT_REPO = '';
+export const DEFAULT_LIVE_VERSION_URL = '';
 export const UPDATE_PREFS_STORAGE_KEY = 'voter_app_update_prefs_v1';
 export const UPDATE_DISMISSED_SESSION_KEY = 'dismissed_apk_update_version';
 export const UPDATE_FIRST_SEEN_STORAGE_KEY = 'voter_update_first_seen_v1';
@@ -98,6 +100,59 @@ export function setSessionDismissedVersion(versionName: string | null): void {
   } catch {}
 }
 
+/**
+ * Derive GitHub Pages version.json URL exclusively from this app's own configured repo slug ("owner/repo").
+ * Never falls back to any hardcoded external/cloned repository.
+ */
+export function deriveGitHubPagesVersionUrl(repoSlug: string): string {
+  const clean = String(repoSlug || '').trim();
+  const match = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(clean);
+  if (!match) return '';
+  const owner = match[1].toLowerCase();
+  const repo = match[2];
+  return `https://${owner}.github.io/${repo}/version.json`;
+}
+
+/**
+ * Extract explicit APP_ID marker from GitHub release notes (e.g. <!-- APP_ID:union-voter-list-aistudio -->)
+ */
+export function extractAppIdFromReleaseBody(body: string): string {
+  const text = String(body || '');
+  const htmlCommentMatch = /<!--\s*APP_ID\s*:\s*([A-Za-z0-9._-]+)\s*-->/i.exec(text);
+  if (htmlCommentMatch) return htmlCommentMatch[1].trim();
+  const plainMatch = /^\s*APP_ID\s*:\s*([A-Za-z0-9._-]+)\s*$/im.exec(text);
+  if (plainMatch) return plainMatch[1].trim();
+  return '';
+}
+
+function stripAppIdMarkerFromNotes(body: string): string {
+  return String(body || '')
+    .replace(/<!--\s*APP_ID\s*:\s*[A-Za-z0-9._-]+\s*-->/gi, '')
+    .trim();
+}
+
+/**
+ * Strict app isolation guard: rejects releases from any other/cloned app whose appId or repo doesn't match.
+ */
+export function isReleaseMatchingApp(
+  remote: RemoteReleaseInfo | null,
+  expectedAppId: string = APP_UPDATE_ID,
+  expectedRepo?: string
+): boolean {
+  if (!remote) return false;
+  const cleanExpectedId = String(expectedAppId || '').trim();
+  const cleanRemoteId = String(remote.appId || '').trim();
+  if (!cleanExpectedId || !cleanRemoteId || cleanRemoteId !== cleanExpectedId) {
+    return false;
+  }
+  const cleanExpectedRepo = String(expectedRepo || '').trim().toLowerCase();
+  const cleanRemoteRepo = String(remote.repo || '').trim().toLowerCase();
+  if (cleanExpectedRepo && cleanRemoteRepo && cleanExpectedRepo !== cleanRemoteRepo) {
+    return false;
+  }
+  return true;
+}
+
 export function parseVersionCodeFromTag(tag: string): number {
   const clean = String(tag || '').replace(/^v/i, '').trim();
   if (!clean) return 100;
@@ -143,39 +198,6 @@ export function isRemoteVersionNewer(
   return Number(remoteCode || 0) > Number(installedCode || 0);
 }
 
-/**
- * Converts Google Drive / Dropbox share URLs into direct binary APK download URLs
- * so Android's in-app downloader receives the raw .apk package instead of an HTML viewer page.
- */
-export function normalizeApkDownloadUrl(rawUrl: string): string {
-  const url = String(rawUrl || '').trim();
-  if (!url) return '';
-
-  // Match Google Drive /file/d/<ID>/...
-  const driveFileMatch = url.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
-  if (driveFileMatch?.[1]) {
-    return `https://drive.usercontent.google.com/download?id=${driveFileMatch[1]}&export=download&confirm=t`;
-  }
-
-  // Match Google Drive ?id=<ID>
-  const driveIdMatch = url.match(/drive\.google\.com\/(?:open|uc)\?.*?[?&]?id=([a-zA-Z0-9_-]+)/i);
-  if (driveIdMatch?.[1]) {
-    return `https://drive.usercontent.google.com/download?id=${driveIdMatch[1]}&export=download&confirm=t`;
-  }
-
-  // Match Dropbox ?dl=0 -> ?dl=1
-  if (/dropbox\.com\//i.test(url)) {
-    if (/[?&]dl=0\b/.test(url)) {
-      return url.replace(/([?&])dl=0\b/, '$1dl=1');
-    }
-    if (!/[?&]dl=1\b/.test(url)) {
-      return `${url}${url.includes('?') ? '&' : '?'}dl=1`;
-    }
-  }
-
-  return url;
-}
-
 export function normalizeGitHubRelease(
   release: any,
   repoSlug = DEFAULT_REPO
@@ -186,46 +208,28 @@ export function normalizeGitHubRelease(
   const cleanVersionName = tagName.replace(/^v/i, '');
   const remoteCode = parseVersionCodeFromTag(tagName);
   const assets = Array.isArray(release.assets) ? release.assets : [];
+  const apkAsset =
+    assets.find((a: any) => String(a?.name || '').toLowerCase().endsWith('.apk')) || assets[0];
+  const cleanRepo = String(repoSlug || '').trim();
+  const apkUrl =
+    apkAsset?.browser_download_url ||
+    (cleanRepo ? `https://github.com/${cleanRepo}/releases/latest/download/Union-Voter-App.apk` : '');
 
-  const apkAssets = assets.filter((a: any) =>
-    String(a?.name || '').toLowerCase().endsWith('.apk')
-  );
-  const preferredApkAsset =
-    apkAssets.find((a: any) =>
-      String(a?.name || '')
-        .toLowerCase()
-        .startsWith('hoglabunia-voter-app-v')
-    ) ||
-    apkAssets.find((a: any) =>
-      String(a?.name || '')
-        .toLowerCase()
-        .startsWith('hoglabunia-voter-app')
-    ) ||
-    apkAssets[0] ||
-    assets[0];
-
-  const rawApkUrl =
-    preferredApkAsset?.browser_download_url ||
-    `https://github.com/${repoSlug}/releases/download/v${cleanVersionName}/Hoglabunia-Voter-App-v${cleanVersionName}.apk`;
+  const rawBody = String(release.body || '');
+  const appId = extractAppIdFromReleaseBody(rawBody);
+  const cleanedNotes = stripAppIdMarkerFromNotes(rawBody);
 
   return {
     versionCode: remoteCode,
     versionName: cleanVersionName,
-    apkUrl: normalizeApkDownloadUrl(rawApkUrl),
+    apkUrl,
     releaseNotes:
-      String(release.body || '').trim() ||
+      cleanedNotes ||
       'নতুন আপডেটে উন্নত পারফরম্যান্স, প্রিন্টিং ফিক্স এবং নতুন ফিচার যুক্ত করা হয়েছে।',
     publishedAt: release.published_at ? String(release.published_at) : undefined,
+    appId: appId || undefined,
+    repo: cleanRepo || undefined,
   };
-}
-
-export function buildLiveVersionUrl(repoSlug = DEFAULT_REPO): string {
-  const clean = String(repoSlug || DEFAULT_REPO).trim();
-  const [owner, repoName] = clean.split('/');
-  if (owner && repoName) {
-    return `https://${owner}.github.io/${repoName}/version.json`;
-  }
-  return DEFAULT_LIVE_VERSION_URL;
 }
 
 export function normalizeVersionJson(
@@ -233,70 +237,25 @@ export function normalizeVersionJson(
   repoSlug = DEFAULT_REPO
 ): RemoteReleaseInfo | null {
   if (!data || typeof data !== 'object') return null;
-  const declaredRepo = String(data.repo || '').trim();
-  if (
-    declaredRepo &&
-    repoSlug &&
-    declaredRepo.toLowerCase() !== String(repoSlug).trim().toLowerCase()
-  ) {
-    // Reject update manifest belonging to a different app repository!
-    return null;
-  }
   const versionCode = Number(data.versionCode || 0);
   const versionName = String(data.versionName || '').replace(/^v/i, '').trim();
   if (!versionName && versionCode <= 0) return null;
-  const resolvedVer = versionName || `1.0.${Math.max(0, versionCode - 100)}`;
-  const targetRepo = declaredRepo || String(repoSlug || DEFAULT_REPO).trim();
-  const rawApkUrl =
-    String(data.apkUrl || '').trim() ||
-    `https://github.com/${targetRepo}/releases/download/v${resolvedVer}/Hoglabunia-Voter-App-v${resolvedVer}.apk`;
+  const resolvedRepo = String(data.repo || repoSlug || '').trim();
+  const appId = String(data.appId || '').trim();
   return {
-    versionCode: versionCode || parseVersionCodeFromTag(resolvedVer),
-    versionName: resolvedVer,
-    apkUrl: normalizeApkDownloadUrl(rawApkUrl),
+    versionCode: versionCode || parseVersionCodeFromTag(versionName),
+    versionName: versionName || `1.0.${Math.max(0, versionCode - 100)}`,
+    apkUrl:
+      String(data.apkUrl || '').trim() ||
+      (resolvedRepo
+        ? `https://github.com/${resolvedRepo}/releases/latest/download/Union-Voter-App.apk`
+        : ''),
     releaseNotes:
       String(data.releaseNotes || '').trim() ||
       'অ্যাপের নতুন ভার্সন প্রকাশিত হয়েছে। নতুন ফিচার পেতে এখনই আপডেট করুন।',
-    publishedAt: data.publishedAt ? String(data.publishedAt) : undefined,
+    appId: appId || undefined,
+    repo: resolvedRepo || undefined,
   };
-}
-
-/**
- * Picks the strictly newest RemoteReleaseInfo across multiple update sources
- * so an older Firebase /app_release entry never blocks a newer GitHub Release!
- */
-export function pickNewestRemoteRelease(
-  candidates: Array<RemoteReleaseInfo | null | undefined>
-): RemoteReleaseInfo | null {
-  let best: RemoteReleaseInfo | null = null;
-  for (const cand of candidates) {
-    if (!cand || (!cand.versionName && !cand.versionCode)) continue;
-    if (!best) {
-      best = cand;
-      continue;
-    }
-    const cmp = compareVersionStrings(cand.versionName, best.versionName);
-    if (cmp > 0) {
-      best = cand;
-    } else if (cmp === 0) {
-      if ((cand.versionCode || 0) > (best.versionCode || 0)) {
-        best = cand;
-      } else if (
-        (cand.versionCode || 0) === (best.versionCode || 0) &&
-        cand.apkUrl.includes('/releases/download/') &&
-        !best.apkUrl.includes('/releases/download/')
-      ) {
-        best = {
-          ...cand,
-          releaseNotes:
-            best.releaseNotes && best.releaseNotes.length > cand.releaseNotes.length
-              ? best.releaseNotes
-              : cand.releaseNotes,
-        };
-      }
-    }
-  }
-  return best;
 }
 
 export function shouldShowAutoUpdatePopup(params: {
@@ -321,91 +280,38 @@ export function getAndroidNativeBridge(): any {
   return null;
 }
 
-/**
- * Invokes AndroidNative.checkLatestReleaseNative(repoSlug) which fetches
- * both GitHub Release Asset CDN version.json & GitHub API via Kotlin HttpURLConnection
- * (zero CORS restriction and zero mobile carrier NAT API rate limit!).
- */
-export function fetchNativeReleaseInfo(
-  repoSlug = DEFAULT_REPO,
-  timeoutMs = 5500
-): Promise<{ info: RemoteReleaseInfo | null; succeeded: boolean }> {
-  return new Promise((resolve) => {
-    const native = getAndroidNativeBridge();
-    if (
-      typeof window === 'undefined' ||
-      !native ||
-      typeof native.checkLatestReleaseNative !== 'function'
-    ) {
-      resolve({ info: null, succeeded: false });
-      return;
-    }
-
-    let settled = false;
-    const finish = (info: RemoteReleaseInfo | null, succeeded: boolean) => {
-      if (settled) return;
-      settled = true;
-      window.removeEventListener('voter_native_release_info', onEvent);
-      clearTimeout(timer);
-      resolve({ info, succeeded });
-    };
-
-    const onEvent = (e: Event) => {
-      const detail = (e as CustomEvent)?.detail;
-      if (!detail || typeof detail !== 'object') {
-        finish(null, false);
-        return;
-      }
-      const fromVersionJson = detail.versionJson
-        ? normalizeVersionJson(detail.versionJson, repoSlug)
-        : null;
-      const fromGhRelease = detail.githubRelease
-        ? normalizeGitHubRelease(detail.githubRelease, repoSlug)
-        : null;
-      const merged = pickNewestRemoteRelease([fromGhRelease, fromVersionJson]);
-      // Prefer concise Bengali version.json releaseNotes if same version
-      if (
-        merged &&
-        fromVersionJson &&
-        fromVersionJson.versionName === merged.versionName &&
-        fromVersionJson.releaseNotes
-      ) {
-        merged.releaseNotes = fromVersionJson.releaseNotes;
-      }
-      finish(merged, Boolean(detail.success || merged));
-    };
-
-    const timer = setTimeout(() => finish(null, false), timeoutMs);
-    window.addEventListener('voter_native_release_info', onEvent);
-
-    try {
-      native.checkLatestReleaseNative(repoSlug);
-    } catch {
-      finish(null, false);
-    }
-  });
-}
-
 export async function getInstalledAppVersion(): Promise<{
+  appId: string;
   versionCode: number;
   versionName: string;
   repo: string;
+  pagesVersionUrl: string;
   isAndroidNative: boolean;
 }> {
+  let appId = APP_UPDATE_ID;
   let installedCode = 100;
   let installedName = '1.0.0';
   let repoSlug = DEFAULT_REPO;
+  let pagesVersionUrl = DEFAULT_LIVE_VERSION_URL;
 
   try {
     const localRes = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
     if (localRes.ok) {
       const localData = await localRes.json();
+      if (localData?.appId) appId = String(localData.appId).trim();
       if (localData?.versionCode) installedCode = Number(localData.versionCode);
       if (localData?.versionName) installedName = String(localData.versionName);
-      if (localData?.repo) repoSlug = String(localData.repo);
+      if (typeof localData?.repo === 'string') repoSlug = localData.repo.trim();
+      if (typeof localData?.pagesVersionUrl === 'string' && localData.pagesVersionUrl.trim()) {
+        pagesVersionUrl = localData.pagesVersionUrl.trim();
+      }
     }
   } catch {
     // ignore local fetch error
+  }
+
+  if (!pagesVersionUrl && repoSlug) {
+    pagesVersionUrl = deriveGitHubPagesVersionUrl(repoSlug);
   }
 
   const native = getAndroidNativeBridge();
@@ -427,14 +333,19 @@ export async function getInstalledAppVersion(): Promise<{
   }
 
   return {
+    appId,
     versionCode: installedCode,
     versionName: installedName,
     repo: repoSlug,
+    pagesVersionUrl,
     isAndroidNative,
   };
 }
 
 export interface UpdateCheckResult {
+  appId: string;
+  repo: string;
+  updateSourceConfigured: boolean;
   installedCode: number;
   installedName: string;
   isAndroidNative: boolean;
@@ -445,97 +356,91 @@ export interface UpdateCheckResult {
 
 export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
   const installed = await getInstalledAppVersion();
+  const checkedAt = Date.now();
+
+  // If this standalone app has no dedicated GitHub repository configured in its own version.json,
+  // never reach out to any hardcoded/cloned repo (prevents cross-app updates completely).
+  if (!installed.repo) {
+    clearUpdateGraceRecord();
+    saveUpdatePrefs({ lastCheckedAt: checkedAt }, true);
+    return {
+      appId: installed.appId,
+      repo: '',
+      updateSourceConfigured: false,
+      installedCode: installed.versionCode,
+      installedName: installed.versionName,
+      isAndroidNative: installed.isAndroidNative,
+      updateInfo: null,
+      checkedAt,
+      networkFailed: false,
+    };
+  }
+
+  let detectedRemote: RemoteReleaseInfo | null = null;
   let anyNetworkSucceeded = false;
 
-  // Query ALL 4 sources concurrently and pick the NEWEST release version!
-  const checkNativeTask = fetchNativeReleaseInfo(installed.repo).then((res) => {
-    if (res.succeeded) anyNetworkSucceeded = true;
-    return res.info;
-  });
-
-  const checkGitHubApiTask = (async (): Promise<RemoteReleaseInfo | null> => {
-    try {
-      const ghRes = await fetch(
-        `https://api.github.com/repos/${installed.repo}/releases/latest?t=${Date.now()}`,
-        {
-          headers: { Accept: 'application/vnd.github+json' },
-          cache: 'no-store',
-        }
-      );
-      if (ghRes.ok) {
-        anyNetworkSucceeded = true;
-        const release = await ghRes.json();
-        return normalizeGitHubRelease(release, installed.repo);
+  // 1. Check THIS app's own GitHub Releases API and enforce strict appId match
+  try {
+    const ghRes = await fetch(`https://api.github.com/repos/${installed.repo}/releases/latest`, {
+      headers: { Accept: 'application/vnd.github+json' },
+      cache: 'no-store',
+    });
+    if (ghRes.ok) {
+      anyNetworkSucceeded = true;
+      const release = await ghRes.json();
+      const parsed = normalizeGitHubRelease(release, installed.repo);
+      if (
+        parsed &&
+        isReleaseMatchingApp(parsed, installed.appId, installed.repo) &&
+        isRemoteVersionNewer(
+          parsed.versionCode,
+          parsed.versionName,
+          installed.versionCode,
+          installed.versionName
+        )
+      ) {
+        detectedRemote = parsed;
       }
-    } catch {
-      // ignore
     }
-    return null;
-  })();
+  } catch {
+    // fallback below
+  }
 
-  const checkLivePagesTask = (async (): Promise<RemoteReleaseInfo | null> => {
+  // 2. Fallback: check ONLY THIS app's own derived GitHub Pages version.json (never a hardcoded external repo)
+  const ownPagesUrl = installed.pagesVersionUrl || deriveGitHubPagesVersionUrl(installed.repo);
+  if (!detectedRemote && ownPagesUrl) {
     try {
-      const liveUrl = buildLiveVersionUrl(installed.repo);
-      const liveRes = await fetch(`${liveUrl}?t=${Date.now()}`, {
+      const liveRes = await fetch(`${ownPagesUrl}?t=${Date.now()}`, {
         cache: 'no-store',
       });
       if (liveRes.ok) {
         anyNetworkSucceeded = true;
         const liveData = await liveRes.json();
-        return normalizeVersionJson(liveData, installed.repo);
-      }
-    } catch {
-      // ignore
-    }
-    return null;
-  })();
-
-  const checkFirebaseRtdbTask = (async (): Promise<RemoteReleaseInfo | null> => {
-    try {
-      const [{ get, ref }, { database }] = await Promise.all([
-        import('firebase/database'),
-        import('./firebase'),
-      ]);
-      const TIMED_OUT = Symbol('timeout');
-      const snap = await Promise.race([
-        get(ref(database, 'app_release')),
-        new Promise<typeof TIMED_OUT>((resolve) => setTimeout(() => resolve(TIMED_OUT), 3200)),
-      ]);
-      if (snap !== TIMED_OUT) {
-        anyNetworkSucceeded = true;
-        if (snap && typeof (snap as any).exists === 'function' && (snap as any).exists()) {
-          return normalizeVersionJson((snap as any).val(), installed.repo);
+        const parsed = normalizeVersionJson(liveData, installed.repo);
+        if (
+          parsed &&
+          isReleaseMatchingApp(parsed, installed.appId, installed.repo) &&
+          isRemoteVersionNewer(
+            parsed.versionCode,
+            parsed.versionName,
+            installed.versionCode,
+            installed.versionName
+          )
+        ) {
+          detectedRemote = parsed;
         }
       }
     } catch {
-      // ignore
+      // offline
     }
-    return null;
-  })();
+  }
 
-  const [nativeRel, ghApiRel, pagesRel, rtdbRel] = await Promise.all([
-    checkNativeTask,
-    checkGitHubApiTask,
-    checkLivePagesTask,
-    checkFirebaseRtdbTask,
-  ]);
-
-  const newestCandidate = pickNewestRemoteRelease([nativeRel, ghApiRel, pagesRel, rtdbRel]);
-  const detectedRemote =
-    newestCandidate &&
-    isRemoteVersionNewer(
-      newestCandidate.versionCode,
-      newestCandidate.versionName,
-      installed.versionCode,
-      installed.versionName
-    )
-      ? newestCandidate
-      : null;
-
-  const checkedAt = Date.now();
   saveUpdatePrefs({ lastCheckedAt: checkedAt }, true);
 
   return {
+    appId: installed.appId,
+    repo: installed.repo,
+    updateSourceConfigured: true,
     installedCode: installed.versionCode,
     installedName: installed.versionName,
     isAndroidNative: installed.isAndroidNative,
@@ -658,22 +563,37 @@ export function savePendingUpdateCache(remote: RemoteReleaseInfo | null): void {
     delete memoryPrefsFallback[PENDING_UPDATE_CACHE_KEY];
     return;
   }
-  writeStorage(PENDING_UPDATE_CACHE_KEY, JSON.stringify(remote));
+  const tagged: RemoteReleaseInfo = {
+    ...remote,
+    appId: remote.appId || APP_UPDATE_ID,
+  };
+  writeStorage(PENDING_UPDATE_CACHE_KEY, JSON.stringify(tagged));
 }
 
-export function loadPendingUpdateCache(): RemoteReleaseInfo | null {
+export function loadPendingUpdateCache(
+  expectedAppId: string = APP_UPDATE_ID,
+  expectedRepo?: string
+): RemoteReleaseInfo | null {
   try {
     const raw = readStorage(PENDING_UPDATE_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed.versionName === 'string' && typeof parsed.apkUrl === 'string') {
-      return {
+      const candidate: RemoteReleaseInfo = {
         versionCode: Number(parsed.versionCode || parseVersionCodeFromTag(parsed.versionName)),
         versionName: parsed.versionName,
         apkUrl: parsed.apkUrl,
         releaseNotes: String(parsed.releaseNotes || ''),
         publishedAt: parsed.publishedAt ? String(parsed.publishedAt) : undefined,
+        appId: typeof parsed.appId === 'string' ? parsed.appId : undefined,
+        repo: typeof parsed.repo === 'string' ? parsed.repo : undefined,
       };
+      // Automatically purge any legacy or cross-app cached update that doesn't belong to THIS app
+      if (!isReleaseMatchingApp(candidate, expectedAppId, expectedRepo)) {
+        clearUpdateGraceRecord();
+        return null;
+      }
+      return candidate;
     }
   } catch {
     // ignore
@@ -759,10 +679,7 @@ export function createInitialDownloadState(
     percent: 0,
     speedBps: 0,
     errorMessage: null,
-    fileName: versionName
-      ? `Hoglabunia-Voter-App-v${versionName}.apk`
-      : 'Hoglabunia-Voter-App.apk',
+    fileName: versionName ? `Union-Voter-App-v${versionName}.apk` : 'Union-Voter-App.apk',
     blobUrl: null,
   };
 }
-

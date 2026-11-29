@@ -8,7 +8,6 @@ import {
   refreshWebAppCachesAndReload,
 } from '../lib/appUpdateUtils';
 import { InAppDownloadManagerPanel } from './InAppDownloadManagerPanel';
-import { useLockBodyScroll } from '../lib/useLockBodyScroll';
 
 interface AppUpdateSettingsModalProps {
   isOpen: boolean;
@@ -16,6 +15,7 @@ interface AppUpdateSettingsModalProps {
   currentVersionName: string;
   currentVersionCode: number;
   isAndroidNative: boolean;
+  updateSourceConfigured?: boolean;
   updateInfo: RemoteReleaseInfo | null;
   graceStatus: UpdateGraceStatus;
   downloadState: ApkDownloadState;
@@ -28,7 +28,6 @@ interface AppUpdateSettingsModalProps {
   onUpdatePrefs: (patch: Partial<AppUpdatePreferences>) => void;
   onManualCheck: () => void;
   onInstallUpdate: () => void;
-  onForceRedownload?: () => void;
   onCancelDownload: () => void;
   onInstallDownloadedApk: () => void;
 }
@@ -39,6 +38,7 @@ export const AppUpdateSettingsModal: React.FC<AppUpdateSettingsModalProps> = ({
   currentVersionName,
   currentVersionCode,
   isAndroidNative,
+  updateSourceConfigured = false,
   updateInfo,
   graceStatus,
   downloadState,
@@ -50,37 +50,26 @@ export const AppUpdateSettingsModal: React.FC<AppUpdateSettingsModalProps> = ({
   onUpdatePrefs,
   onManualCheck,
   onInstallUpdate,
-  onForceRedownload,
   onCancelDownload,
   onInstallDownloadedApk,
 }) => {
-  useLockBodyScroll(isOpen);
   const [canInstallPkgs, setCanInstallPkgs] = useState<boolean>(true);
   const [webNotifPermission, setWebNotifPermission] = useState<string>('default');
   const [isRefreshingWeb, setIsRefreshingWeb] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
-    const syncInstallPerm = () => {
-      const native = getAndroidNativeBridge();
-      if (native && typeof native.canInstallPackages === 'function') {
-        try {
-          setCanInstallPkgs(Boolean(native.canInstallPackages()));
-        } catch {
-          setCanInstallPkgs(true);
-        }
+    const native = getAndroidNativeBridge();
+    if (native && typeof native.canInstallPackages === 'function') {
+      try {
+        setCanInstallPkgs(Boolean(native.canInstallPackages()));
+      } catch {
+        setCanInstallPkgs(true);
       }
-    };
-    syncInstallPerm();
+    }
     if (typeof window !== 'undefined' && 'Notification' in window) {
       setWebNotifPermission(Notification.permission);
     }
-    window.addEventListener('voter_install_permission_changed', syncInstallPerm);
-    window.addEventListener('focus', syncInstallPerm);
-    return () => {
-      window.removeEventListener('voter_install_permission_changed', syncInstallPerm);
-      window.removeEventListener('focus', syncInstallPerm);
-    };
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -217,7 +206,6 @@ export const AppUpdateSettingsModal: React.FC<AppUpdateSettingsModalProps> = ({
                 isAndroidNative={isAndroidNative}
                 canInstallPkgs={canInstallPkgs}
                 onStartDownload={onInstallUpdate}
-                onForceRedownload={onForceRedownload}
                 onCancelDownload={onCancelDownload}
                 onInstallDownloaded={onInstallDownloadedApk}
                 onOpenInstallPermission={handleOpenInstallPermission}
@@ -245,13 +233,17 @@ export const AppUpdateSettingsModal: React.FC<AppUpdateSettingsModalProps> = ({
                         ? 'নতুন আপডেট খোঁজা হচ্ছে...'
                         : lastCheckError
                         ? 'অনলাইনে আপডেট সার্ভার পাওয়া যায়নি'
+                        : !updateSourceConfigured
+                        ? 'স্বতন্ত্র অ্যাপ — অন্য কোনো অ্যাপের আপডেট যুক্ত নেই'
                         : 'আপনি সর্বশেষ ভার্সন ব্যবহার করছেন'}
                     </h4>
                     <p className="text-[11px] text-slate-500 mt-0.5">
                       {isChecking
-                        ? 'GitHub রিলিজ ও ভার্সন সার্ভার পরীক্ষা করা হচ্ছে...'
+                        ? 'এই অ্যাপের নিজস্ব ভার্সন সার্ভার পরীক্ষা করা হচ্ছে...'
                         : lastCheckError
                         ? 'ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।'
+                        : !updateSourceConfigured
+                        ? `বর্তমান ভার্সন v${convertToBengaliNumbers(currentVersionName)} — এই অ্যাপটি সম্পূর্ণ আলাদাভাবে সংরক্ষিত; অন্য কোনো ক্লোন বা অ্যাপের আপডেট এখানে আসবে না।`
                         : `বর্তমানে ইনস্টলকৃত ভার্সন v${convertToBengaliNumbers(currentVersionName)} আপটুডেট রয়েছে।`}
                     </p>
                   </div>

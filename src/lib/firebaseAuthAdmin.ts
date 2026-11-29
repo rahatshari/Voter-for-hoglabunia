@@ -15,7 +15,7 @@ import { sendPasswordResetEmail } from 'firebase/auth';
 
 const FIREBASE_API_KEY =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_API_KEY) ||
-  'AIzaSyAbOIhoArZU275DtYKxo11UyizhGR1GP8A';
+  'AIzaSyDSE5kxWXULnlTB2sOY7AE6MLFLmHuguWg';
 
 export interface CreateUserResult {
   success: boolean;

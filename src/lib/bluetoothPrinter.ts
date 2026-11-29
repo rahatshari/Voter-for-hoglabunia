@@ -637,10 +637,7 @@ export function createTestPrintEscPosBytes(printerName = 'Thermal Printer'): Uin
 }
 
 // Convert an HTML Canvas to ESC/POS Raster bit image (GS v 0) bytes
-export function canvasToEscPosBytes(
-  canvas: HTMLCanvasElement,
-  darknessThreshold = 145
-): Uint8Array {
+export function canvasToEscPosBytes(canvas: HTMLCanvasElement): Uint8Array {
   const ctx = canvas.getContext('2d');
   if (!ctx) return new Uint8Array();
 
@@ -649,7 +646,7 @@ export function canvasToEscPosBytes(
   const imgData = ctx.getImageData(0, 0, width, height);
   const data = imgData.data;
 
-  // Bytes per line (width must be multiple of 8, for 384 width -> 48 bytes, for 576 width -> 72 bytes)
+  // Bytes per line (width must be multiple of 8, for 384 width -> 48 bytes)
   const bytesWidth = Math.ceil(width / 8);
   const xL = bytesWidth % 256;
   const xH = Math.floor(bytesWidth / 256);
@@ -679,38 +676,19 @@ export function canvasToEscPosBytes(
     }
   }
 
-  // Hybrid Sharp-Text + Atkinson Portrait Halftone Dithering:
-  // - Pure paper background (>= 246) stays 100% clean white with zero pepper noise
-  // - Solid text & borders (<= 56) snap to 100% crisp black without bleeding error
-  // - Midtones (candidate portrait & symbol shading) get clean Atkinson 6-neighbor halftone!
+  // Floyd-Steinberg error diffusion dithering for crystal clear thermal photos & Bengali text
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = y * width + x;
       const oldVal = gray[i];
-
-      if (oldVal >= 246) {
-        gray[i] = 255;
-        continue;
-      }
-      if (oldVal <= 56) {
-        gray[i] = 0;
-        continue;
-      }
-
-      const newVal = oldVal < darknessThreshold ? 0 : 255;
+      const newVal = oldVal < 145 ? 0 : 255;
       gray[i] = newVal;
-      const errEighth = (oldVal - newVal) / 8;
+      const err = oldVal - newVal;
 
-      if (x + 1 < width) gray[i + 1] += errEighth;
-      if (x + 2 < width) gray[i + 2] += errEighth;
-      if (y + 1 < height) {
-        if (x - 1 >= 0) gray[i + width - 1] += errEighth;
-        gray[i + width] += errEighth;
-        if (x + 1 < width) gray[i + width + 1] += errEighth;
-      }
-      if (y + 2 < height) {
-        gray[i + width * 2] += errEighth;
-      }
+      if (x + 1 < width) gray[i + 1] += (err * 7) / 16;
+      if (x - 1 >= 0 && y + 1 < height) gray[i + width - 1] += (err * 3) / 16;
+      if (y + 1 < height) gray[i + width] += (err * 5) / 16;
+      if (x + 1 < width && y + 1 < height) gray[i + width + 1] += (err * 1) / 16;
     }
   }
 

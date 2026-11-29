@@ -219,16 +219,34 @@ export function normalizeGitHubRelease(
   };
 }
 
+export function buildLiveVersionUrl(repoSlug = DEFAULT_REPO): string {
+  const clean = String(repoSlug || DEFAULT_REPO).trim();
+  const [owner, repoName] = clean.split('/');
+  if (owner && repoName) {
+    return `https://${owner}.github.io/${repoName}/version.json`;
+  }
+  return DEFAULT_LIVE_VERSION_URL;
+}
+
 export function normalizeVersionJson(
   data: any,
   repoSlug = DEFAULT_REPO
 ): RemoteReleaseInfo | null {
   if (!data || typeof data !== 'object') return null;
+  const declaredRepo = String(data.repo || '').trim();
+  if (
+    declaredRepo &&
+    repoSlug &&
+    declaredRepo.toLowerCase() !== String(repoSlug).trim().toLowerCase()
+  ) {
+    // Reject update manifest belonging to a different app repository!
+    return null;
+  }
   const versionCode = Number(data.versionCode || 0);
   const versionName = String(data.versionName || '').replace(/^v/i, '').trim();
   if (!versionName && versionCode <= 0) return null;
   const resolvedVer = versionName || `1.0.${Math.max(0, versionCode - 100)}`;
-  const targetRepo = String(data.repo || repoSlug).trim() || DEFAULT_REPO;
+  const targetRepo = declaredRepo || String(repoSlug || DEFAULT_REPO).trim();
   const rawApkUrl =
     String(data.apkUrl || '').trim() ||
     `https://github.com/${targetRepo}/releases/download/v${resolvedVer}/Hoglabunia-Voter-App-v${resolvedVer}.apk`;
@@ -457,7 +475,8 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
 
   const checkLivePagesTask = (async (): Promise<RemoteReleaseInfo | null> => {
     try {
-      const liveRes = await fetch(`${DEFAULT_LIVE_VERSION_URL}?t=${Date.now()}`, {
+      const liveUrl = buildLiveVersionUrl(installed.repo);
+      const liveRes = await fetch(`${liveUrl}?t=${Date.now()}`, {
         cache: 'no-store',
       });
       if (liveRes.ok) {

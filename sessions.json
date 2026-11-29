@@ -1,13 +1,34 @@
 {
   "activeSessions": {
     "rahatsharif504@gmail.com": {
-      "sessionId": "sess_1793237731730_kxzuijv6",
+      "sessionId": "sess_1795938306892_xf57g76b",
       "email": "rahatsharif504@gmail.com",
-      "registeredAt": 1793503771574,
-      "lastActive": 1793503771574
+      "deviceName": "Web/Preview",
+      "registeredAt": 1795938312879,
+      "lastActive": 1795938312879
     }
   },
   "sessionHistory": [
+    {
+      "id": "hist_1795938312879_ibjrs",
+      "email": "rahatsharif504@gmail.com",
+      "sessionId": "sess_1795929133939_k6lq6uo9",
+      "deviceName": "Web/Preview",
+      "loginAt": 1795929139989,
+      "logoutAt": 1795938312879,
+      "durationMinutes": 153,
+      "endReason": "another_device"
+    },
+    {
+      "id": "hist_1795929139989_vn6vh",
+      "email": "rahatsharif504@gmail.com",
+      "sessionId": "sess_1793237731730_kxzuijv6",
+      "deviceName": "Mobile",
+      "loginAt": 1793503771574,
+      "logoutAt": 1795929139989,
+      "durationMinutes": 40423,
+      "endReason": "another_device"
+    },
     {
       "id": "hist_1793504148557_rnn9w",
       "email": "rahatsharif10448@gmail.com",

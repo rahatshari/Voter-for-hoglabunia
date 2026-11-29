@@ -230,3 +230,35 @@ test('pickNewestRemoteRelease chooses the strictly newest version across GitHub 
   assert.equal(winner.versionCode, 106);
 });
 
+test('normalizeVersionJson rejects version manifests from a different repository to prevent cross-app updates', async () => {
+  const { normalizeVersionJson, buildLiveVersionUrl } = await import('./appUpdateUtils');
+
+  assert.equal(
+    buildLiveVersionUrl('rahatshari/Voter-for-hoglabunia'),
+    'https://rahatshari.github.io/Voter-for-hoglabunia/version.json'
+  );
+
+  // Manifest from hoglabunia-union-voter MUST be rejected when installed app repo is Voter-for-hoglabunia
+  const rejected = normalizeVersionJson(
+    {
+      versionCode: 110,
+      versionName: '1.0.10',
+      repo: 'rahatshari/hoglabunia-union-voter',
+    },
+    'rahatshari/Voter-for-hoglabunia'
+  );
+  assert.equal(rejected, null);
+
+  // Matching repo succeeds
+  const accepted = normalizeVersionJson(
+    {
+      versionCode: 110,
+      versionName: '1.0.10',
+      repo: 'rahatshari/hoglabunia-union-voter',
+    },
+    'rahatshari/hoglabunia-union-voter'
+  );
+  assert.ok(accepted);
+  assert.equal(accepted.versionName, '1.0.10');
+});
+

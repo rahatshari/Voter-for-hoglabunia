@@ -360,13 +360,13 @@ export async function checkCloudAccessForUser(email: string): Promise<{
   const emailKey = encodeEmailKey(cleanEmail);
   try {
     const [userRes, adminRes, cfgRes] = await Promise.allSettled([
-      get(ref(database, `users/${emailKey}`)),
+      withTimeout(get(ref(database, `users/${emailKey}`)), 2000, null as any),
       getCloudAdminEmails(),
       getCloudAppConfig(),
     ]);
 
     let isBlocked = false;
-    if (userRes.status === 'fulfilled' && userRes.value.exists()) {
+    if (userRes.status === 'fulfilled' && userRes.value && typeof userRes.value.exists === 'function' && userRes.value.exists()) {
       isBlocked = userRes.value.val()?.status === 'blocked';
     }
 

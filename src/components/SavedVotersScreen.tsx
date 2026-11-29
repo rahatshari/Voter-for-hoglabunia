@@ -469,22 +469,12 @@ export const SavedVotersScreen: React.FC<SavedVotersScreenProps> = ({
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
               {villageNames.map((vName) => {
                 const isSelected = selectedVillage === vName;
-                const st = perVillageStats[vName] || {
-                  totalMarked: 0,
-                  starred: 0,
-                  supporter: 0,
-                  voted: 0,
-                  tagged: 0,
-                  queued: 0,
-                };
-                const badgeNum =
-                  section === 'queue' ? st.queued : st.totalMarked;
                 return (
                   <button
                     key={vName}
                     type="button"
                     onClick={() => setSelectedVillage(vName)}
-                    className={`px-3.5 py-2 rounded-2xl text-xs font-extrabold shrink-0 inline-flex items-center gap-2 border transition cursor-pointer ${
+                    className={`px-3.5 py-2 rounded-2xl text-xs font-extrabold shrink-0 inline-flex items-center gap-1.5 border transition cursor-pointer ${
                       isSelected
                         ? 'm3-tonal-container border-[var(--md-primary)] ring-1 ring-[var(--md-primary)] shadow-2xs'
                         : 'bg-[var(--md-surface-container-low)] border-[var(--md-outline-variant)] hover:border-[var(--md-primary)]/50'
@@ -492,15 +482,6 @@ export const SavedVotersScreen: React.FC<SavedVotersScreenProps> = ({
                   >
                     <MapPin className="w-3.5 h-3.5 shrink-0" />
                     <span>{vName}</span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
-                        badgeNum > 0
-                          ? 'bg-[var(--md-primary)] text-[var(--md-on-primary)]'
-                          : 'bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)]'
-                      }`}
-                    >
-                      {convertToBengaliNumbers(badgeNum)}
-                    </span>
                   </button>
                 );
               })}
@@ -509,7 +490,7 @@ export const SavedVotersScreen: React.FC<SavedVotersScreenProps> = ({
         )}
       </div>
 
-      {/* Category Summary Cards / Segmented Selector */}
+      {/* Category Summary Cards / Segmented Selector (without counts per user requirement) */}
       <div
         className={`grid grid-cols-2 ${
           allowSlipPrint ? 'sm:grid-cols-5' : 'sm:grid-cols-4'
@@ -519,28 +500,24 @@ export const SavedVotersScreen: React.FC<SavedVotersScreenProps> = ({
           {
             id: 'starred' as HubSection,
             title: 'বুকমার্ককৃত',
-            count: categorized.starred.length,
             icon: Bookmark,
             accent: 'text-amber-600',
           },
           {
             id: 'supporter' as HubSection,
             title: 'আমাদের সমর্থক',
-            count: categorized.supporter.length,
             icon: Heart,
             accent: 'text-teal-600',
           },
           {
             id: 'voted' as HubSection,
             title: 'ভোট দিয়েছেন',
-            count: categorized.voted.length,
             icon: CheckCircle2,
             accent: 'text-emerald-600',
           },
           {
             id: 'tagged' as HubSection,
             title: 'ট্যাগ ও নোট',
-            count: categorized.tagged.length,
             icon: StickyNote,
             accent: 'text-[var(--md-primary)]',
           },
@@ -549,7 +526,6 @@ export const SavedVotersScreen: React.FC<SavedVotersScreenProps> = ({
                 {
                   id: 'queue' as HubSection,
                   title: 'প্রিন্ট কিউ',
-                  count: scopedSlipQueue.length,
                   icon: Users,
                   accent: 'text-sky-600',
                 },
@@ -563,19 +539,14 @@ export const SavedVotersScreen: React.FC<SavedVotersScreenProps> = ({
               key={item.id}
               type="button"
               onClick={() => setSection(item.id)}
-              className={`p-3.5 rounded-2xl text-left transition cursor-pointer border ${
+              className={`px-3.5 py-3 rounded-2xl text-left transition cursor-pointer border flex items-center gap-2.5 ${
                 active
                   ? 'm3-tonal-container border-transparent shadow-xs'
                   : 'm3-card-elevated hover:border-[var(--md-primary)]/40'
               }`}
             >
-              <div className="flex items-center justify-between mb-1.5">
-                <Icon className={`w-4 h-4 ${active ? '' : item.accent}`} />
-                <span className="text-lg font-black">
-                  {convertToBengaliNumbers(item.count)}
-                </span>
-              </div>
-              <span className="text-xs font-bold block truncate">{item.title}</span>
+              <Icon className={`w-4 h-4 shrink-0 ${active ? '' : item.accent}`} />
+              <span className="text-xs font-extrabold block truncate">{item.title}</span>
             </button>
           );
         })}
@@ -691,12 +662,11 @@ export const SavedVotersScreen: React.FC<SavedVotersScreenProps> = ({
         </div>
       ) : villageGroupingMode === 'separate' ? (
         <div className="space-y-2.5">
-          <div className="px-3.5 py-2 rounded-2xl m3-tonal-container text-xs font-black flex items-center justify-between">
+          <div className="px-3.5 py-2 rounded-2xl m3-tonal-container text-xs font-black flex items-center">
             <span className="inline-flex items-center gap-1.5">
               <MapPin className="w-4 h-4" />
               <span>নির্বাচিত গ্রাম: {selectedVillage}</span>
             </span>
-            <span>মোট {convertToBengaliNumbers(activeList.length)} জন</span>
           </div>
           <div className="flex flex-col gap-2.5">
             {activeList.slice(0, 120).map((voter, idx) => renderVoterCardItem(voter, idx))}
@@ -706,12 +676,11 @@ export const SavedVotersScreen: React.FC<SavedVotersScreenProps> = ({
         <div className="space-y-5">
           {groupedByVillage.map((group) => (
             <div key={group.village} className="space-y-2.5">
-              <div className="px-3.5 py-2 rounded-2xl m3-secondary-container text-xs font-black flex items-center justify-between">
+              <div className="px-3.5 py-2 rounded-2xl m3-secondary-container text-xs font-black flex items-center">
                 <span className="inline-flex items-center gap-1.5">
                   <MapPin className="w-4 h-4" />
                   <span>গ্রাম: {group.village}</span>
                 </span>
-                <span>{convertToBengaliNumbers(group.voters.length)} জন</span>
               </div>
               <div className="flex flex-col gap-2.5">
                 {group.voters

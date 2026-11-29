@@ -1039,13 +1039,11 @@ export const App: React.FC = () => {
           initialMessage={loginAlert}
           onLoginSuccess={async (email) => {
             setLoginAlert(null);
-            if (Object.keys(villagesData).length === 0) {
-              await loadVillages();
-            }
             const sid =
               safeLocalGet('voter_device_session_id') ||
               'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10);
             safeLocalSet('voter_device_session_id', sid);
+            safeLocalSet('voter_verified_auth_email', email);
             clientRegisterSession(email, sid, 'App Session');
             fetch('/api/session/register', {
               method: 'POST',
@@ -1053,6 +1051,9 @@ export const App: React.FC = () => {
               body: JSON.stringify({ email, sessionId: sid, deviceName: 'Web/Preview' }),
             }).catch(() => null);
             setCurrentUser((prev) => prev || ({ email } as any));
+            if (Object.keys(villagesData).length === 0) {
+              await loadVillages();
+            }
           }}
         />
       </>

@@ -53,6 +53,28 @@ export function resolveSlipCustomSettings(
   };
 }
 
+export const DEFAULT_NORMAL_SLIP_CUSTOM_SETTINGS: Required<SlipCustomSettings> = {
+  ...DEFAULT_SLIP_CUSTOM_SETTINGS,
+  orientation: 'landscape',
+  thermalSlipStyle: 'classic',
+  thermalColorMode: 'bw',
+  voterOnlyMode: false,
+  borderStyle: 'solid',
+};
+
+export function resolveNormalSlipCustomSettings(
+  config?: CandidateProfile | null
+): Required<SlipCustomSettings> {
+  const raw = config?.normalPrintSettings;
+  if (!raw) {
+    return { ...DEFAULT_NORMAL_SLIP_CUSTOM_SETTINGS };
+  }
+  return {
+    ...DEFAULT_NORMAL_SLIP_CUSTOM_SETTINGS,
+    ...raw,
+  };
+}
+
 export function getThermalDarknessThreshold(
   darkness: 'light' | 'normal' | 'dark' = 'normal'
 ): number {

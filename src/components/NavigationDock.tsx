@@ -72,7 +72,6 @@ export const NavigationDock: React.FC<NavigationDockProps> = ({
       label: 'সংরক্ষিত',
       icon: Bookmark,
       isActive: activeScreen === 'saved',
-      badge: savedCount > 0 ? savedCount : undefined,
       onClick: () => onNavigate('saved'),
     },
     {

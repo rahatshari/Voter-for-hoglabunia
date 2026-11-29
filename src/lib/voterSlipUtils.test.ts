@@ -239,4 +239,28 @@ test('Slip customSettings supports Portrait/Landscape orientation, border styles
   const preservedPortrait = resolveSlipCustomSettings(explicitPortraitCand);
   assert.strictEqual(preservedPortrait.orientation, 'portrait');
   assert.strictEqual(preservedPortrait.thermalSlipStyle, 'classic');
+
+  // Thermal settings (customSettings) and Regular Print settings (normalPrintSettings) remain independent
+  const { resolveNormalSlipCustomSettings } = await import('./thermalSlipRenderer');
+  const dualSettingsCand = {
+    ...baseCand,
+    customSettings: {
+      orientation: 'landscape' as const,
+      thermalSlipStyle: 'video_split' as const,
+      voterOnlyMode: true,
+      paperWidthMm: 80 as const,
+    },
+    normalPrintSettings: {
+      orientation: 'portrait' as const,
+      voterOnlyMode: false,
+      borderStyle: 'double' as const,
+    },
+  };
+  const thermalResolved = resolveSlipCustomSettings(dualSettingsCand);
+  const normalResolved = resolveNormalSlipCustomSettings(dualSettingsCand);
+  assert.strictEqual(thermalResolved.voterOnlyMode, true);
+  assert.strictEqual(thermalResolved.orientation, 'landscape');
+  assert.strictEqual(normalResolved.voterOnlyMode, false);
+  assert.strictEqual(normalResolved.orientation, 'portrait');
+  assert.strictEqual(normalResolved.borderStyle, 'double');
 });

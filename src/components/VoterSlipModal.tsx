@@ -35,11 +35,13 @@ import {
   setActiveCandidateId,
 } from '../lib/voterSlipUtils';
 import {
+  DEFAULT_NORMAL_SLIP_CUSTOM_SETTINGS,
   DEFAULT_SLIP_CUSTOM_SETTINGS,
   ThermalSlipMetrics,
   drawThermalSlipToCanvas,
   getThermalDarknessThreshold,
   prepareCanvasForThermalPrinter,
+  resolveNormalSlipCustomSettings,
   resolveSlipCustomSettings,
 } from '../lib/thermalSlipRenderer';
 import {
@@ -101,7 +103,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
 }) => {
   useLockBodyScroll(isOpen);
 
-  const [activeScreen, setActiveScreen] = useState<'preview' | 'settings'>('preview');
+  const [activeScreen, setActiveScreen] = useState<'preview' | 'settings' | 'voter_edit'>('preview');
   const [activePrintOption, setActivePrintOption] = useState<'bluetooth' | 'normal'>('bluetooth');
   const [sidePanel, setSidePanel] = useState<SidePanelMode>('none');
   const [customizeTab, setCustomizeTab] = useState<CustomizeSubTab>('layout');
@@ -210,6 +212,18 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
   };
 
   const customSettings = useMemo(() => resolveSlipCustomSettings(candidate), [candidate]);
+  const normalCustomSettings = useMemo(
+    () => resolveNormalSlipCustomSettings(candidate),
+    [candidate]
+  );
+  const normalEffectiveCandidate = useMemo<CandidateProfile>(
+    () => ({
+      ...candidate,
+      customSettings: normalCustomSettings,
+      voterInfoMode: candidate.normalVoterInfoMode || candidate.voterInfoMode || 'auto',
+    }),
+    [candidate, normalCustomSettings]
+  );
   const allVotersFlat = useMemo(() => Object.values(allVillages).flat(), [allVillages]);
 
   const queueSearchResults = useMemo(() => {
@@ -446,7 +460,41 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
 
   const handleResetCustomSettings = () => {
     updateCandidateField({ customSettings: { ...DEFAULT_SLIP_CUSTOM_SETTINGS } });
-    showNotice('🔄 স্লিপের মাপ ও কাস্টমাইজেশন ডিফল্ট অবস্থায় রিসেট করা হয়েছে!');
+    showNotice('🔄 থার্মাল প্রিন্টের মাপ ও সেটিং ডিফল্ট অবস্থায় রিসেট করা হয়েছে!');
+  };
+
+  const updateNormalCustomSettings = (patch: Partial<SlipCustomSettings>) => {
+    setCandidate((prev) => {
+      const prevNs = resolveNormalSlipCustomSettings(prev);
+      const updated: CandidateProfile = {
+        ...prev,
+        normalPrintSettings: {
+          ...prevNs,
+          ...patch,
+        },
+      };
+      latestCandidateRef.current = updated;
+
+      if (pendingSaveTimerRef.current) {
+        clearTimeout(pendingSaveTimerRef.current);
+      }
+      pendingSaveTimerRef.current = setTimeout(() => {
+        pendingSaveTimerRef.current = null;
+        const list = saveCandidateProfile(latestCandidateRef.current);
+        setCandidatesList(list);
+      }, 280);
+
+      return updated;
+    });
+  };
+
+  const handleResetNormalCustomSettings = () => {
+    updateCandidateField({
+      normalPrintSettings: { ...DEFAULT_NORMAL_SLIP_CUSTOM_SETTINGS },
+      normalVoterInfoMode: 'auto',
+    });
+    handleUpdatePrintPrefs('sheet4', 'bw');
+    showNotice('🔄 সাধারণ প্রিন্টের সেটিং ডিফল্ট অবস্থায় রিসেট করা হয়েছে!');
   };
 
   const handleSelectDefaultCandidate = (selected: CandidateProfile) => {
@@ -768,16 +816,21 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
     showNotice(
       `🖨️ ${convertToBengaliNumbers(votersToPrint.length)} জন ভোটারের কার্ড প্রিন্ট হচ্ছে...`
     );
-    printVoterSlips(votersToPrint, candidate, mode, colorMode);
+    printVoterSlips(votersToPrint, normalEffectiveCandidate, mode, colorMode);
   };
 
   const handleDownloadImage = async () => {
     flushPendingCandidateSave();
     const exportCanvas = document.createElement('canvas');
-    await drawThermalSlipToCanvas(exportCanvas, voterData, candidate, {
-      pixelScale: 3,
-      previewQuality: true,
-    });
+    await drawThermalSlipToCanvas(
+      exportCanvas,
+      voterData,
+      activePrintOption === 'normal' ? normalEffectiveCandidate : candidate,
+      {
+        pixelScale: 3,
+        previewQuality: true,
+      }
+    );
     const dataUrl = exportCanvas.toDataURL('image/png');
     const fileName = `voter_slip_${voterData.serialNo || 'card'}.png`;
     import('../lib/nativeBridge')
@@ -794,14 +847,14 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
       });
   };
 
-  // True WYSIWYG Normal Card HTML & Stylesheet memo
+  // True WYSIWYG Normal Card HTML & Stylesheet memo (uses independent normalEffectiveCandidate!)
   const normalPreviewHtml = useMemo(
-    () => renderSlipCardByStyleHTML(voterData, candidate, colorMode),
-    [voterData, candidate, colorMode]
+    () => renderSlipCardByStyleHTML(voterData, normalEffectiveCandidate, colorMode),
+    [voterData, normalEffectiveCandidate, colorMode]
   );
   const normalPreviewCss = useMemo(
-    () => getSlipCardStylesheet(candidate, 'single', false),
-    [candidate]
+    () => getSlipCardStylesheet(normalEffectiveCandidate, 'single', false),
+    [normalEffectiveCandidate]
   );
 
   // Measure natural unscaled Normal Card height so mobile auto-scale wrapper matches exact height
@@ -867,7 +920,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
   ]);
 
   const normalDisplayMetrics = useMemo(() => {
-    const naturalW = customSettings.orientation === 'portrait' ? 380 : 620;
+    const naturalW = normalCustomSettings.orientation === 'portrait' ? 380 : 620;
     const availW = Math.max(180, stageWidth - 20);
     let scale = Math.min(1, availW / naturalW);
     if (isMobileSplitPanel) {
@@ -883,7 +936,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
       scaledH: Math.max(96, Math.round(naturalCardHeight * scale)),
     };
   }, [
-    customSettings.orientation,
+    normalCustomSettings.orientation,
     stageWidth,
     isMobileSplitPanel,
     viewportSize.h,
@@ -896,6 +949,8 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
   const effectiveBatchVoters = slipQueue.length > 0 ? slipQueue : [voterData];
   const currentStyle: SlipDesignStyle = candidate.designStyle || 'classic_voter_card';
   const fillMode: VoterInfoFillMode = candidate.voterInfoMode || 'auto';
+  const normalFillMode: VoterInfoFillMode =
+    candidate.normalVoterInfoMode || candidate.voterInfoMode || 'auto';
 
   const renderBluetoothManagerPanel = () => {
     if (!showBtPicker) return null;
@@ -1117,311 +1172,345 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
     );
   };
 
-  // Live Customizer Studio Panel (used side-by-side next to preview)
-  const renderLiveCustomizerStudio = () => (
-    <div className="bg-white rounded-2xl border border-indigo-200 shadow-sm p-3.5 space-y-3 text-xs">
-      <div className="flex items-center justify-between border-b border-slate-100 pb-2 gap-2">
-        <h4 className="font-black text-slate-900 text-xs sm:text-sm">
-          🎨 স্লিপ কাস্টমাইজেশন স্টুডিও (লাইভ)
-        </h4>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={handleResetCustomSettings}
-            className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] cursor-pointer"
-            title="ডিফল্ট মাপে ফিরুন"
-          >
-            🔄 রিসেট
-          </button>
-          <button
-            type="button"
-            onClick={() => setSidePanel('none')}
-            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer"
-          >
-            ✓ সম্পন্ন
-          </button>
-        </div>
-      </div>
-
-      {/* 4 Sub-tabs */}
-      <div className="grid grid-cols-4 gap-1 bg-slate-100 p-1 rounded-xl">
-        {[
-          { id: 'layout' as CustomizeSubTab, label: 'মাপ ও স্টাইল' },
-          { id: 'sizes' as CustomizeSubTab, label: 'ফন্ট ও সাইজ' },
-          { id: 'fields' as CustomizeSubTab, label: 'তথ্য অন/অফ' },
-          { id: 'content' as CustomizeSubTab, label: 'লেখা ও ছবি' },
-        ].map((tb) => (
-          <button
-            key={tb.id}
-            type="button"
-            onClick={() => setCustomizeTab(tb.id)}
-            className={`py-1.5 px-1 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
-              customizeTab === tb.id
-                ? 'bg-white text-indigo-700 shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            {tb.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Sub-tab 1: Voter-Only Mode, B&W Toggle, Orientation, Paper Width, Borders, Swap, Fill Mode */}
-      {customizeTab === 'layout' && (
-        <div className="space-y-3">
+  // Shared Candidate Template & Content Editor (used inside both settings tabs when not in voter-only mode)
+  const renderCandidateTemplateAndContentSection = () => (
+    <div className="space-y-4">
+      {/* Default Candidate & Template Selector */}
+      <div className="bg-white rounded-2xl p-4 border border-slate-200 space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
           <div>
-            <label className="block font-extrabold text-slate-700 mb-1">
-              স্লিপের ধরন (ভিডিও ২-কলাম বক্স / ক্লাসিক / শুধু ভোটার তথ্য):
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  updateCustomSettings({
-                    voterOnlyMode: false,
-                    orientation: 'landscape',
-                    thermalSlipStyle: 'video_split',
-                  });
-                  showNotice('🎬 ভিডিও স্টাইল (২-কলাম বক্স) স্লিপ চালু হয়েছে!');
-                }}
-                className={`py-2 px-2 rounded-xl border font-extrabold cursor-pointer transition ${
-                  !customSettings.voterOnlyMode &&
-                  customSettings.orientation === 'landscape' &&
-                  customSettings.thermalSlipStyle !== 'classic'
-                    ? 'bg-emerald-600 text-white border-emerald-600'
-                    : 'bg-slate-50 text-slate-800 border-slate-200'
-                }`}
-              >
-                🎬 ভিডিও ২-কলাম স্লিপ
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  updateCustomSettings({
-                    voterOnlyMode: false,
-                    thermalSlipStyle: 'classic',
-                  })
-                }
-                className={`py-2 px-2 rounded-xl border font-extrabold cursor-pointer transition ${
-                  !customSettings.voterOnlyMode && customSettings.thermalSlipStyle === 'classic'
-                    ? 'bg-indigo-600 text-white border-indigo-600'
-                    : 'bg-slate-50 text-slate-800 border-slate-200'
-                }`}
-              >
-                🗳️ ক্লাসিক স্লিপ
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  updateCustomSettings({
-                    voterOnlyMode: true,
-                    orientation: 'landscape',
-                  });
-                  showNotice('🪪 শুধু ভোটারের তথ্য (বড় ফুল-পেজ ল্যান্ডস্কেপ) চালু হয়েছে!');
-                }}
-                className={`py-2 px-2 rounded-xl border font-extrabold cursor-pointer transition ${
-                  customSettings.voterOnlyMode
-                    ? 'bg-amber-600 text-white border-amber-600'
-                    : 'bg-slate-50 text-slate-800 border-slate-200'
-                }`}
-              >
-                🪪 শুধু ভোটার তথ্য
-              </button>
-            </div>
+            <h4 className="font-extrabold text-slate-900 text-xs sm:text-sm">
+              📌 ডিফল্ট প্রার্থী ও স্লিপ টেমপ্লেট ({convertToBengaliNumbers(candidatesList.length)}টি)
+            </h4>
+            <p className="text-[11px] text-slate-500">
+              যেকোনো একটি টেমপ্লেট সিলেক্ট করুন অথবা নিজের নতুন কাস্টম স্লিপ তৈরি করুন
+            </p>
           </div>
 
-          <div>
-            <label className="block font-extrabold text-slate-700 mb-1">
-              থার্মাল ও স্লিপ রঙের মোড (সাদাকালো / রঙিন):
-            </label>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  updateCustomSettings({ thermalColorMode: 'bw' });
-                  handleUpdatePrintPrefs(pageLayoutMode, 'bw');
-                }}
-                className={`py-2 px-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
-                  (activePrintOption === 'bluetooth'
-                    ? customSettings.thermalColorMode
-                    : colorMode) === 'bw'
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-slate-50 text-slate-800 border-slate-200'
-                }`}
-              >
-                ⚫ সাদাকালো (B&amp;W)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  updateCustomSettings({ thermalColorMode: 'color' });
-                  handleUpdatePrintPrefs(pageLayoutMode, 'color');
-                }}
-                className={`py-2 px-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
-                  (activePrintOption === 'bluetooth'
-                    ? customSettings.thermalColorMode
-                    : colorMode) === 'color'
-                    ? 'bg-indigo-600 text-white border-indigo-600'
-                    : 'bg-slate-50 text-slate-800 border-slate-200'
-                }`}
-              >
-                🎨 রঙিন (Color)
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-extrabold text-slate-700 mb-1">
-              ১. প্রিন্ট ও প্রিভিউ অরিয়েন্টেশন (Portrait / Landscape):
-            </label>
-            <div className="grid grid-cols-2 gap-1.5">
-              {(
-                [
-                  { id: 'portrait', label: '📱 প্রোর্ট্রেট (লম্বালম্বি)' },
-                  { id: 'landscape', label: '🖼️ ল্যান্ডস্কেপ (আড়াআড়ি)' },
-                ] as { id: SlipOrientation; label: string }[]
-              ).map((o) => (
-                <button
-                  key={o.id}
-                  type="button"
-                  onClick={() =>
-                    updateCustomSettings({
-                      orientation: o.id,
-                      thermalSlipStyle:
-                        o.id === 'portrait'
-                          ? 'classic'
-                          : customSettings.thermalSlipStyle || 'video_split',
-                    })
-                  }
-                  className={`py-2 px-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
-                    customSettings.orientation === o.id
-                      ? 'bg-indigo-600 text-white border-indigo-600'
-                      : 'bg-slate-50 text-slate-800 border-slate-200'
-                  }`}
-                >
-                  {o.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-extrabold text-slate-700 mb-1">
-              ২. থার্মাল পেপার রোলের প্রস্থ (Breadth):
-            </label>
-            <div className="grid grid-cols-2 gap-1.5">
-              {(
-                [
-                  { id: 58, label: '৫৮ মিমি (৩৮৪ px) রোল' },
-                  { id: 80, label: '৮০ মিমি (৫৭৬ px) রোল' },
-                ] as { id: ThermalPaperWidthMm; label: string }[]
-              ).map((pw) => (
-                <button
-                  key={pw.id}
-                  type="button"
-                  onClick={() => updateCustomSettings({ paperWidthMm: pw.id })}
-                  className={`py-2 px-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
-                    customSettings.paperWidthMm === pw.id
-                      ? 'bg-emerald-600 text-white border-emerald-600'
-                      : 'bg-slate-50 text-slate-800 border-slate-200'
-                  }`}
-                >
-                  {pw.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-extrabold text-slate-700 mb-1">
-              ৩. চারপাশের বর্ডার স্টাইল:
-            </label>
-            <div className="grid grid-cols-4 gap-1.5">
-              {(
-                [
-                  { id: 'solid', label: 'সলিড' },
-                  { id: 'double', label: 'ডাবল' },
-                  { id: 'dashed', label: 'ড্যাশড' },
-                  { id: 'none', label: 'বর্ডারহীন' },
-                ] as { id: SlipBorderStyle; label: string }[]
-              ).map((bs) => (
-                <button
-                  key={bs.id}
-                  type="button"
-                  onClick={() => updateCustomSettings({ borderStyle: bs.id })}
-                  className={`py-1.5 rounded-lg border font-bold cursor-pointer ${
-                    customSettings.borderStyle === bs.id
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-slate-50 text-slate-700 border-slate-200'
-                  }`}
-                >
-                  {bs.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() =>
-                updateCustomSettings({ swapPhotoSymbol: !customSettings.swapPhotoSymbol })
-              }
-              className={`py-2 px-2.5 rounded-xl border font-bold cursor-pointer ${
-                customSettings.swapPhotoSymbol
-                  ? 'bg-amber-100 border-amber-400 text-amber-950'
-                  : 'bg-slate-50 border-slate-200 text-slate-700'
-              }`}
+              onClick={handleCreateCustomTemplate}
+              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-extrabold cursor-pointer transition"
             >
-              ⇄ ছবি ও মার্কা সাইড বদলান
+              ➕ নতুন কাস্টম স্লিপ
             </button>
-
-            <select
-              value={fillMode}
-              onChange={(e) =>
-                updateCandidateField({ voterInfoMode: e.target.value as VoterInfoFillMode })
-              }
-              className="py-2 px-2 rounded-xl border border-slate-300 bg-white font-bold text-slate-800"
-              aria-label="ভোটার তথ্য ফরম্যাট"
+            <button
+              type="button"
+              onClick={handleResetTemplates}
+              className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[11px] font-bold cursor-pointer transition"
             >
-              <option value="auto">ভোটার তথ্য: অটো পূরণ</option>
-              <option value="lined">ভোটার তথ্য: দাগযুক্ত</option>
-              <option value="blank">ভোটার তথ্য: খালি ফর্ম</option>
-            </select>
+              🔄 রিসেট
+            </button>
           </div>
+        </div>
 
-          <div>
-            <label className="block font-extrabold text-slate-700 mb-1">
-              ৪. থার্মাল কালির গাঢ়ত্ব (Print Darkness):
-            </label>
-            <div className="grid grid-cols-3 gap-1.5">
-              {(
-                [
-                  { id: 'light', label: 'হালকা' },
-                  { id: 'normal', label: 'স্বাভাবিক' },
-                  { id: 'dark', label: 'গাঢ় কালো' },
-                ] as const
-              ).map((dk) => (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+          {candidatesList.map((item) => {
+            const isSelected = item.id === candidate.id;
+            return (
+              <div
+                key={item.id}
+                onClick={() => handleSelectDefaultCandidate(item)}
+                className={`p-2.5 rounded-xl border transition cursor-pointer flex items-center justify-between gap-2.5 ${
+                  isSelected
+                    ? 'bg-indigo-50/90 border-indigo-600 ring-1 ring-indigo-600'
+                    : 'bg-slate-50/70 hover:bg-white border-slate-200'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src={item.candidatePhotoUrl || './candidate-ataur.jpg'}
+                    alt={item.name}
+                    className="w-10 h-11 rounded-lg object-cover border border-slate-300 bg-white shrink-0"
+                    onError={(e) => {
+                      (e.target as HTMLImageElement).src = './candidate-default.jpg';
+                    }}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-slate-900 truncate">
+                      {item.templateTitle || item.name}
+                    </div>
+                    <div className="text-[11px] text-slate-600 truncate">
+                      {item.candidateBadge} · মার্কা: <b>{item.symbolName}</b>
+                    </div>
+                    {isSelected && (
+                      <span className="inline-block text-[10px] font-extrabold text-emerald-700 bg-emerald-100 px-1.5 py-0.2 rounded-xs mt-0.5">
+                        ✓ নির্বাচিত
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <img
+                    src={item.symbolPhotoUrl || './symbol-horse.png'}
+                    alt={item.symbolName}
+                    className="w-8 h-8 object-contain"
+                    onError={(e) => {
+                      (e.target as HTMLImageElement).src = './symbol-default.png';
+                    }}
+                  />
+                  {item.isCustom && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteTemplate(item.id);
+                      }}
+                      className="w-6 h-6 rounded-full bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold flex items-center justify-center cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Candidate Details, Photos, Symbol Gallery & All Text Fields */}
+      <div className="bg-white rounded-2xl p-4 border border-slate-200 space-y-4">
+        <h4 className="font-black text-slate-900 text-xs sm:text-sm">
+          👤 প্রার্থীর নাম, ছবি, মার্কা ও স্লিপের লেখা পরিবর্তন করুন
+        </h4>
+
+        <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2.5">
+          <label className="block text-xs font-extrabold text-slate-800">
+            নির্বাচনী মার্কা গ্যালারি (অথবা নিজের ছবি আপলোড করুন):
+          </label>
+          <div className="flex flex-wrap gap-1.5">
+            {ELECTION_SYMBOLS_GALLERY.map((sym) => {
+              const activeSym = candidate.symbolName === sym.name;
+              return (
                 <button
-                  key={dk.id}
+                  key={sym.id}
                   type="button"
-                  onClick={() => updateCustomSettings({ thermalDarkness: dk.id })}
-                  className={`py-1.5 rounded-lg border font-bold cursor-pointer ${
-                    customSettings.thermalDarkness === dk.id
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                  onClick={() =>
+                    updateCandidateField({
+                      symbolName: sym.name,
+                      symbolCallout: sym.callout,
+                      symbolPhotoUrl: sym.imageUrl,
+                    })
+                  }
+                  className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition ${
+                    activeSym
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white hover:bg-indigo-50 text-slate-800 border-slate-200'
                   }`}
                 >
-                  {dk.label}
+                  <img
+                    src={sym.imageUrl}
+                    alt={sym.name}
+                    className="w-5 h-5 object-contain bg-white rounded-xs p-0.5"
+                  />
+                  <span>{sym.name}</span>
                 </button>
-              ))}
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                📷 প্রার্থীর ছবি আপলোড করুন:
+              </label>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleCandidatePhotoUpload}
+                className="w-full text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-indigo-600 file:text-white hover:file:bg-indigo-700 cursor-pointer"
+              />
+            </div>
+            <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                🖼️ কাস্টম মার্কার ছবি আপলোড করুন:
+              </label>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleSymbolPhotoUpload}
+                className="w-full text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-600 file:text-white hover:file:bg-emerald-700 cursor-pointer"
+              />
             </div>
           </div>
         </div>
-      )}
 
-      {/* Sub-tab 2: Granular Font, Photo, Symbol, Length/Spacing Sliders */}
-      {customizeTab === 'sizes' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 text-xs">
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">টেমপ্লেটের নাম</label>
+            <input
+              type="text"
+              value={candidate.templateTitle || ''}
+              onChange={(e) => updateCandidateField({ templateTitle: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-bold"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">প্রার্থীর মূল নাম</label>
+            <input
+              type="text"
+              value={candidate.name || ''}
+              onChange={(e) =>
+                updateCandidateField({ name: e.target.value, candidateName: e.target.value })
+              }
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-black text-indigo-900"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">পদবী</label>
+            <input
+              type="text"
+              value={candidate.candidateBadge || ''}
+              onChange={(e) =>
+                updateCandidateField({
+                  candidateBadge: e.target.value,
+                  postTitle: e.target.value,
+                })
+              }
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-bold"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">মার্কার নাম</label>
+            <input
+              type="text"
+              value={candidate.symbolName || ''}
+              onChange={(e) => updateCandidateField({ symbolName: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-bold"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">মার্কার আহ্বান লেখা</label>
+            <input
+              type="text"
+              value={candidate.symbolCallout || ''}
+              onChange={(e) => updateCandidateField({ symbolCallout: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-bold"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">সালাম / আহ্বান লাইন</label>
+            <input
+              type="text"
+              value={candidate.greetingText || ''}
+              placeholder={`${candidate.candidateName || candidate.name} এর সালাম নিন, ${
+                candidate.symbolCallout || `${candidate.symbolName} মার্কায় ভোট দিন`
+              }।`}
+              onChange={(e) => updateCandidateField({ greetingText: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">স্লোগান / অঙ্গীকার</label>
+            <input
+              type="text"
+              value={candidate.sloganText || ''}
+              onChange={(e) => updateCandidateField({ sloganText: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">ভোটকেন্দ্রের নাম</label>
+            <input
+              type="text"
+              value={candidate.pollingCenter || ''}
+              onChange={(e) => updateCandidateField({ pollingCenter: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-semibold"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">ওয়ার্ড নং</label>
+            <input
+              type="text"
+              value={candidate.wardNo || ''}
+              onChange={(e) => updateCandidateField({ wardNo: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">ভোটার এলাকা</label>
+            <input
+              type="text"
+              value={candidate.voterArea || ''}
+              onChange={(e) => updateCandidateField({ voterArea: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">নির্বাচনের শিরোনাম</label>
+            <input
+              type="text"
+              value={candidate.electionTitle || ''}
+              onChange={(e) => updateCandidateField({ electionTitle: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">আসন / ইউনিয়ন</label>
+            <input
+              type="text"
+              value={candidate.constituencyText || ''}
+              onChange={(e) => updateCandidateField({ constituencyText: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">উপরের ধর্মীয় লেখা</label>
+            <input
+              type="text"
+              value={candidate.religiousHeader || ''}
+              onChange={(e) => updateCandidateField({ religiousHeader: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">ফুটার মাঝখান (বক্সের নিচে)</label>
+            <input
+              type="text"
+              value={candidate.footerCenterText || ''}
+              onChange={(e) => updateCandidateField({ footerCenterText: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-600 font-bold mb-0.5">ফুটার বাম পাশ</label>
+            <input
+              type="text"
+              value={candidate.footerLeftText || ''}
+              onChange={(e) => updateCandidateField({ footerLeftText: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  // Reusable Sliders & Field Toggles block bound to EITHER Thermal (customSettings) OR Normal (normalCustomSettings)
+  const renderSizingAndFieldsCard = (
+    modeSettings: Required<SlipCustomSettings>,
+    onPatch: (patch: Partial<SlipCustomSettings>) => void,
+    onReset: () => void,
+    modeLabel: string
+  ) => (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+      {/* Font & Image Scale Sliders */}
+      <div className="bg-white rounded-2xl p-4 border border-slate-200 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="font-black text-slate-900 text-xs sm:text-sm">
+            🔠 {modeLabel} — ফন্ট ও ছবির সাইজ
+          </h4>
+          <button
+            type="button"
+            onClick={onReset}
+            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] cursor-pointer"
+          >
+            🔄 মাপ রিসেট
+          </button>
+        </div>
+
         <div className="space-y-2.5">
           {[
             {
@@ -1430,7 +1519,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
               min: 0.7,
               max: 1.4,
               step: 0.05,
-              val: customSettings.headerFontScale,
+              val: modeSettings.headerFontScale,
             },
             {
               key: 'candidateFontScale' as const,
@@ -1438,7 +1527,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
               min: 0.7,
               max: 1.45,
               step: 0.05,
-              val: customSettings.candidateFontScale,
+              val: modeSettings.candidateFontScale,
             },
             {
               key: 'voterFontScale' as const,
@@ -1446,7 +1535,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
               min: 0.75,
               max: 1.45,
               step: 0.05,
-              val: customSettings.voterFontScale,
+              val: modeSettings.voterFontScale,
             },
             {
               key: 'photoScale' as const,
@@ -1454,7 +1543,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
               min: 0.6,
               max: 1.4,
               step: 0.05,
-              val: customSettings.photoScale,
+              val: modeSettings.photoScale,
             },
             {
               key: 'symbolScale' as const,
@@ -1462,7 +1551,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
               min: 0.6,
               max: 1.4,
               step: 0.05,
-              val: customSettings.symbolScale,
+              val: modeSettings.symbolScale,
             },
             {
               key: 'lineSpacingScale' as const,
@@ -1470,7 +1559,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
               min: 0.75,
               max: 1.4,
               step: 0.05,
-              val: customSettings.lineSpacingScale,
+              val: modeSettings.lineSpacingScale,
             },
           ].map((sl) => (
             <div key={sl.key} className="space-y-0.5">
@@ -1486,9 +1575,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
                 max={sl.max}
                 step={sl.step}
                 value={sl.val}
-                onChange={(e) =>
-                  updateCustomSettings({ [sl.key]: parseFloat(e.target.value) })
-                }
+                onChange={(e) => onPatch({ [sl.key]: parseFloat(e.target.value) })}
                 className="w-full accent-indigo-600 cursor-pointer"
               />
             </div>
@@ -1498,7 +1585,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
             <div className="flex justify-between font-bold text-slate-700">
               <span>চারপাশের মার্জিন (Padding)</span>
               <span className="text-indigo-700">
-                {convertToBengaliNumbers(customSettings.paddingMm)} মিমি
+                {convertToBengaliNumbers(modeSettings.paddingMm)} মিমি
               </span>
             </div>
             <input
@@ -1506,175 +1593,46 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
               min={1}
               max={5}
               step={0.5}
-              value={customSettings.paddingMm}
-              onChange={(e) =>
-                updateCustomSettings({ paddingMm: parseFloat(e.target.value) })
-              }
+              value={modeSettings.paddingMm}
+              onChange={(e) => onPatch({ paddingMm: parseFloat(e.target.value) })}
               className="w-full accent-indigo-600 cursor-pointer"
             />
           </div>
         </div>
-      )}
+      </div>
 
-      {/* Sub-tab 3: Show/Hide Every Individual Field */}
-      {customizeTab === 'fields' && (
-        <div className="space-y-1.5">
-          <p className="text-[11px] text-slate-500 font-semibold mb-1">
-            যেসব তথ্য স্লিপে রাখতে চান সেগুলোতে টিক (✓) দিন:
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-            {VISIBILITY_TOGGLES.map((item) => {
-              const checked = Boolean(customSettings[item.key]);
-              return (
-                <label
-                  key={item.key}
-                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border cursor-pointer transition ${
-                    checked
-                      ? 'bg-emerald-50/70 border-emerald-300 text-slate-900 font-bold'
-                      : 'bg-slate-50 border-slate-200 text-slate-500'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={(e) =>
-                      updateCustomSettings({ [item.key]: e.target.checked })
-                    }
-                    className="accent-emerald-600 w-4 h-4"
-                  />
-                  <span className="truncate">{item.label}</span>
-                </label>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Sub-tab 4: Quick Candidate Texts & Photos */}
-      {customizeTab === 'content' && (
-        <div className="space-y-2.5">
-          <div className="grid grid-cols-2 gap-2">
-            <label className="bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 rounded-xl p-2 text-center font-extrabold cursor-pointer">
-              📷 প্রার্থীর ছবি বদলান
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleCandidatePhotoUpload}
-                className="hidden"
-              />
-            </label>
-            <label className="bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 rounded-xl p-2 text-center font-extrabold cursor-pointer">
-              🖼️ মার্কার ছবি বদলান
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleSymbolPhotoUpload}
-                className="hidden"
-              />
-            </label>
-          </div>
-
-          <div className="space-y-2">
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600">প্রার্থীর নাম</label>
-              <input
-                type="text"
-                value={candidate.name || ''}
-                onChange={(e) =>
-                  updateCandidateField({ name: e.target.value, candidateName: e.target.value })
-                }
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-bold"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600">পদবী</label>
+      {/* Field Visibility Checkboxes */}
+      <div className="bg-white rounded-2xl p-4 border border-slate-200 space-y-2.5">
+        <h4 className="font-black text-slate-900 text-xs sm:text-sm">
+          ☑️ {modeLabel} — কোন কোন তথ্য স্লিপে থাকবে
+        </h4>
+        <p className="text-[11px] text-slate-500 font-semibold">
+          যেসব তথ্য স্লিপে রাখতে চান সেগুলোতে টিক (✓) দিন:
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+          {VISIBILITY_TOGGLES.map((item) => {
+            const checked = Boolean(modeSettings[item.key]);
+            return (
+              <label
+                key={item.key}
+                className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border cursor-pointer transition ${
+                  checked
+                    ? 'bg-emerald-50/70 border-emerald-300 text-slate-900 font-bold'
+                    : 'bg-slate-50 border-slate-200 text-slate-500'
+                }`}
+              >
                 <input
-                  type="text"
-                  value={candidate.candidateBadge || ''}
-                  onChange={(e) =>
-                    updateCandidateField({
-                      candidateBadge: e.target.value,
-                      postTitle: e.target.value,
-                    })
-                  }
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+                  type="checkbox"
+                  checked={checked}
+                  onChange={(e) => onPatch({ [item.key]: e.target.checked })}
+                  className="accent-emerald-600 w-4 h-4"
                 />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600">মার্কার নাম</label>
-                <input
-                  type="text"
-                  value={candidate.symbolName || ''}
-                  onChange={(e) => updateCandidateField({ symbolName: e.target.value })}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-bold"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600">ভোটকেন্দ্রের নাম</label>
-              <input
-                type="text"
-                value={candidate.pollingCenter || ''}
-                onChange={(e) => updateCandidateField({ pollingCenter: e.target.value })}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600">ওয়ার্ড নং</label>
-                <input
-                  type="text"
-                  value={candidate.wardNo || ''}
-                  onChange={(e) => updateCandidateField({ wardNo: e.target.value })}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600">মার্কার আহ্বান</label>
-                <input
-                  type="text"
-                  value={candidate.symbolCallout || ''}
-                  onChange={(e) => updateCandidateField({ symbolCallout: e.target.value })}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600">
-                সালাম / ভোটের আহ্বান লাইন (বাম কলামের উপরের লেখা)
+                <span className="truncate">{item.label}</span>
               </label>
-              <input
-                type="text"
-                value={candidate.greetingText || ''}
-                placeholder={`${candidate.candidateName || candidate.name} এর সালাম নিন, ${
-                  candidate.symbolCallout || `${candidate.symbolName} মার্কায় ভোট দিন`
-                }।`}
-                onChange={(e) => updateCandidateField({ greetingText: e.target.value })}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600">নির্বাচনী স্লোগান</label>
-              <input
-                type="text"
-                value={candidate.sloganText || ''}
-                onChange={(e) => updateCandidateField({ sloganText: e.target.value })}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600">ফুটার বার্তা (বক্সের নিচে)</label>
-              <input
-                type="text"
-                value={candidate.footerCenterText || ''}
-                onChange={(e) => updateCandidateField({ footerCenterText: e.target.value })}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-              />
-            </div>
-          </div>
+            );
+          })}
         </div>
-      )}
+      </div>
     </div>
   );
 
@@ -1684,50 +1642,56 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
 
       <div className="bg-white text-slate-900 w-full max-w-[100vw] sm:max-w-5xl h-[100dvh] sm:h-[93dvh] max-h-[100dvh] sm:max-h-[93dvh] rounded-none sm:rounded-3xl shadow-2xl border-0 sm:border border-slate-200 overflow-hidden flex flex-col">
         {/* TOP HEADER BAR */}
-        <div className="bg-slate-900 text-white px-3 py-2 sm:px-5 sm:py-2.5 pt-[max(0.5rem,env(safe-area-inset-top))] flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-xl sm:text-2xl shrink-0">
-              {activeScreen === 'preview' ? '🗳️' : '⚙️'}
+        <div className="bg-slate-900 text-white px-3 py-2.5 sm:px-5 sm:py-3 pt-[max(0.55rem,env(safe-area-inset-top))] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="text-lg sm:text-xl shrink-0">
+              {activeScreen === 'preview'
+                ? '🗳️'
+                : activeScreen === 'voter_edit'
+                ? '✏️'
+                : '⚙️'}
             </span>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <h3 className="font-bold text-xs sm:text-base leading-tight truncate">
-                  {activeScreen === 'preview'
-                    ? 'ভোটার স্লিপ এইচডি প্রিভিউ'
-                    : 'স্লিপ সেটিং ও ডিফল্ট প্রার্থী'}
-                </h3>
-                <span className="text-[10px] sm:text-[11px] bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 px-1.5 py-0.5 rounded-md font-bold truncate max-w-[140px] sm:max-w-none">
-                  {candidate.candidateName || candidate.name} ({candidate.symbolName})
-                </span>
-              </div>
-              <p className="hidden sm:block text-[11px] text-slate-300 mt-0.5 truncate">
+              <h3 className="font-extrabold text-xs sm:text-base leading-tight truncate">
                 {activeScreen === 'preview'
-                  ? 'স্ক্রিনে দৈর্ঘ্য ও প্রস্থ যেভাবে দেখাচ্ছে, প্রিন্টারে ঠিক সেই মাপেই এইচডি প্রিন্ট হবে'
-                  : 'ডিফল্ট প্রার্থী, ৬টি কার্ড টেমপ্লেট ও সকল লেখা সংরক্ষণ করুন'}
-              </p>
+                  ? 'ভোটার স্লিপ প্রিন্ট প্রিভিউ'
+                  : activeScreen === 'voter_edit'
+                  ? 'ভোটার তথ্য এডিট করুন'
+                  : activePrintOption === 'bluetooth'
+                  ? 'থার্মাল প্রিন্ট সেটিংস'
+                  : 'সাধারণ প্রিন্ট সেটিংস'}
+              </h3>
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-300 mt-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleVoterNavigate('prev')}
+                  className="px-1.5 py-0.2 rounded bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer"
+                  title="আগের ভোটার"
+                >
+                  ◀
+                </button>
+                <span className="truncate max-w-[170px] sm:max-w-xs font-semibold">
+                  #{voterData.serialNo} — {voterData.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleVoterNavigate('next')}
+                  className="px-1.5 py-0.2 rounded bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer"
+                  title="পরের ভোটার"
+                >
+                  ▶
+                </button>
+              </div>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {activeScreen === 'preview' ? (
-              <button
-                type="button"
-                onClick={() => {
-                  flushPendingCandidateSave();
-                  setActiveScreen('settings');
-                }}
-                className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-amber-300 border border-amber-400/30 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 cursor-pointer transition"
-              >
-                <span>⚙️</span>
-                <span>সেটিং</span>
-              </button>
-            ) : (
+            {activeScreen !== 'preview' && (
               <button
                 type="button"
                 onClick={() => {
                   flushPendingCandidateSave();
                   setActiveScreen('preview');
-                  showNotice('✅ ডিফল্ট সেটিং সংরক্ষিত হয়েছে!');
                 }}
                 className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] sm:text-xs font-extrabold flex items-center gap-1 cursor-pointer transition"
               >
@@ -1757,753 +1721,249 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
         )}
 
         {/* =====================================================================
-            SCREEN 1: LIVE HD WYSIWYG PREVIEW + AUTO-FIT PORTRAIT/LANDSCAPE
+            SCREEN 1: CLEAN LIVE HD PREVIEW (ONLY সেটিংস & ভোটার তথ্য এডিট BUTTONS!)
             ===================================================================== */}
         {activeScreen === 'preview' && (
           <>
-            {/* Compact Responsive Mode & Orientation Switcher Bar */}
-            <div className="bg-slate-100 px-2.5 sm:px-5 py-1.5 sm:py-2 border-b border-slate-200 flex flex-wrap items-center justify-between gap-1.5 shrink-0 w-full min-w-0">
-              <div className="flex items-center gap-1 flex-wrap min-w-0">
+            {/* Clean Mode Switcher + ONLY Settings Button & Voter Info Edit Button */}
+            <div className="bg-slate-50 px-3 sm:px-5 py-2.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 shrink-0">
+              {/* Segmented Print Mode Tabs: থার্মাল প্রিন্ট vs সাধারণ প্রিন্ট */}
+              <div className="grid grid-cols-2 sm:inline-flex bg-slate-200/80 p-1 rounded-2xl gap-1">
                 <button
                   type="button"
                   onClick={() => setActivePrintOption('bluetooth')}
-                  className={`px-2.5 py-1 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center gap-1 cursor-pointer transition ${
+                  className={`px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition ${
                     activePrintOption === 'bluetooth'
-                      ? 'bg-emerald-600 text-white shadow-2xs'
-                      : 'bg-white text-slate-700 border border-slate-200'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:text-slate-950'
                   }`}
                 >
                   <span>📶</span>
-                  <span>থার্মাল</span>
+                  <span>থার্মাল প্রিন্ট</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setActivePrintOption('normal')}
-                  className={`px-2.5 py-1 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center gap-1 cursor-pointer transition ${
+                  className={`px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition ${
                     activePrintOption === 'normal'
-                      ? 'bg-indigo-600 text-white shadow-2xs'
-                      : 'bg-white text-slate-700 border border-slate-200'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:text-slate-950'
                   }`}
                 >
                   <span>🖨️</span>
-                  <span>পেজ প্রিন্ট</span>
+                  <span>সাধারণ প্রিন্ট</span>
                 </button>
-
-                {/* Instant Video Split vs Classic vs Voter-Only Switcher */}
-                <div className="inline-flex rounded-xl bg-white border border-slate-200 p-0.5 text-[11px] sm:text-xs font-extrabold">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      updateCustomSettings({
-                        voterOnlyMode: false,
-                        orientation: 'landscape',
-                        thermalSlipStyle: 'video_split',
-                      });
-                      showNotice('🎬 ভিডিও স্টাইল ২-কলাম ভোটার স্লিপ চালু হয়েছে!');
-                    }}
-                    className={`px-2 py-0.5 sm:py-1 rounded-lg cursor-pointer transition ${
-                      !customSettings.voterOnlyMode &&
-                      customSettings.orientation === 'landscape' &&
-                      customSettings.thermalSlipStyle !== 'classic'
-                        ? 'bg-emerald-700 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                    title="ইউটিউব ভিডিও স্টাইল ২-কলাম বক্স থার্মাল স্লিপ"
-                  >
-                    🎬 ভিডিও স্লিপ
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateCustomSettings({
-                        voterOnlyMode: false,
-                        thermalSlipStyle: 'classic',
-                      })
-                    }
-                    className={`px-2 py-0.5 sm:py-1 rounded-lg cursor-pointer transition ${
-                      !customSettings.voterOnlyMode &&
-                      (customSettings.thermalSlipStyle === 'classic' ||
-                        customSettings.orientation === 'portrait')
-                        ? 'bg-indigo-700 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                    title="ক্লাসিক প্রার্থীসহ ভোটার স্লিপ"
-                  >
-                    🗳️ ক্লাসিক
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      updateCustomSettings({
-                        voterOnlyMode: true,
-                        orientation: 'landscape',
-                      });
-                      showNotice('🪪 শুধু ভোটার তথ্য (বড় ফুল-পেজ ল্যান্ডস্কেপ) চালু হয়েছে!');
-                    }}
-                    className={`px-2 py-0.5 sm:py-1 rounded-lg cursor-pointer transition ${
-                      customSettings.voterOnlyMode
-                        ? 'bg-amber-600 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                    title="প্রার্থীর তথ্য ছাড়া শুধুমাত্র ভোটারের তথ্য বড় ফন্টে ফুল-পেজ ল্যান্ডস্কেপ প্রিন্ট"
-                  >
-                    🪪 শুধু ভোটার
-                  </button>
-                </div>
-
-                {/* Instant Black & White vs Color Switcher (works in both Thermal & Page Print) */}
-                {!customSettings.voterOnlyMode && (
-                  <div className="inline-flex rounded-xl bg-white border border-slate-200 p-0.5 text-[11px] sm:text-xs font-extrabold">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        updateCustomSettings({ thermalColorMode: 'bw' });
-                        handleUpdatePrintPrefs(pageLayoutMode, 'bw');
-                      }}
-                      className={`px-2 py-0.5 sm:py-1 rounded-lg cursor-pointer transition ${
-                        (activePrintOption === 'bluetooth'
-                          ? customSettings.thermalColorMode
-                          : colorMode) === 'bw'
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                      title="সাদাকালো প্রিন্ট ও প্রিভিউ"
-                    >
-                      ⚫ সাদাকালো
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        updateCustomSettings({ thermalColorMode: 'color' });
-                        handleUpdatePrintPrefs(pageLayoutMode, 'color');
-                      }}
-                      className={`px-2 py-0.5 sm:py-1 rounded-lg cursor-pointer transition ${
-                        (activePrintOption === 'bluetooth'
-                          ? customSettings.thermalColorMode
-                          : colorMode) === 'color'
-                          ? 'bg-indigo-600 text-white'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                      title="রঙিন প্রিভিউ ও প্রিন্ট"
-                    >
-                      🎨 রঙিন
-                    </button>
-                  </div>
-                )}
-
-                {/* Instant Portrait vs Landscape Switcher */}
-                <div className="inline-flex rounded-xl bg-white border border-slate-200 p-0.5 text-[11px] sm:text-xs font-extrabold">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateCustomSettings({
-                        orientation: 'portrait',
-                        thermalSlipStyle: 'classic',
-                      })
-                    }
-                    className={`px-2 py-0.5 sm:py-1 rounded-lg cursor-pointer transition ${
-                      customSettings.orientation === 'portrait'
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    📱 প্রোর্ট্রেট
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateCustomSettings({
-                        orientation: 'landscape',
-                        thermalSlipStyle: customSettings.thermalSlipStyle || 'video_split',
-                      })
-                    }
-                    className={`px-2 py-0.5 sm:py-1 rounded-lg cursor-pointer transition ${
-                      customSettings.orientation === 'landscape'
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    🖼️ ল্যান্ডস্কেপ
-                  </button>
-                </div>
-
-                {/* Instant 58mm vs 80mm Switcher when in Bluetooth mode */}
-                {activePrintOption === 'bluetooth' && (
-                  <div className="inline-flex rounded-xl bg-white border border-slate-200 p-0.5 text-[11px] sm:text-xs font-extrabold">
-                    <button
-                      type="button"
-                      onClick={() => updateCustomSettings({ paperWidthMm: 58 })}
-                      className={`px-2 py-0.5 sm:py-1 rounded-lg cursor-pointer ${
-                        customSettings.paperWidthMm === 58
-                          ? 'bg-emerald-600 text-white'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      ৫৮মিমি
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => updateCustomSettings({ paperWidthMm: 80 })}
-                      className={`px-2 py-0.5 sm:py-1 rounded-lg cursor-pointer ${
-                        customSettings.paperWidthMm === 80
-                          ? 'bg-emerald-600 text-white'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      ৮০মিমি
-                    </button>
-                  </div>
-                )}
               </div>
 
-              {/* Right Quick Controls */}
-              <div className="flex items-center gap-1 flex-wrap min-w-0">
-                <div className="flex items-center gap-0.5 bg-white px-1.5 py-0.5 sm:py-1 rounded-xl border border-slate-200 text-[11px] sm:text-xs font-bold">
-                  <button
-                    type="button"
-                    onClick={() => handleVoterNavigate('prev')}
-                    className="px-1.5 py-0.5 hover:bg-slate-100 rounded text-slate-700 cursor-pointer"
-                    title="আগের ভোটার"
-                  >
-                    ◀
-                  </button>
-                  <span className="px-1 text-slate-800 truncate max-w-[92px] sm:max-w-[130px]">
-                    #{voterData.serialNo} {voterData.name}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleVoterNavigate('next')}
-                    className="px-1.5 py-0.5 hover:bg-slate-100 rounded text-slate-700 cursor-pointer"
-                    title="পরের ভোটার"
-                  >
-                    ▶
-                  </button>
-                </div>
-
+              {/* ONLY the 2 Requested Buttons: সেটিংস & ভোটার তথ্য এডিট */}
+              <div className="grid grid-cols-2 sm:flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    setSidePanel((p) => (p === 'customize' ? 'none' : 'customize'))
-                  }
-                  className={`px-2 py-1 rounded-xl text-[11px] sm:text-xs font-extrabold border cursor-pointer transition ${
-                    sidePanel === 'customize'
-                      ? 'bg-indigo-600 text-white border-indigo-600'
-                      : 'bg-white text-indigo-700 border-indigo-300 hover:bg-indigo-50'
-                  }`}
+                  onClick={() => {
+                    flushPendingCandidateSave();
+                    setActiveScreen('settings');
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 shadow-2xs text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition active:scale-95"
                 >
-                  🎨 কাস্টমাইজ
+                  <span>⚙️</span>
+                  <span>সেটিংস</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() =>
-                    setSidePanel((p) => (p === 'voter_edit' ? 'none' : 'voter_edit'))
-                  }
-                  className={`px-2 py-1 rounded-xl text-[11px] sm:text-xs font-extrabold border cursor-pointer transition ${
-                    sidePanel === 'voter_edit'
-                      ? 'bg-amber-500 text-slate-950 border-amber-500'
-                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                  }`}
+                  onClick={() => setActiveScreen('voter_edit')}
+                  className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-300 shadow-2xs text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition active:scale-95"
                 >
-                  ✏️ এডিট
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowQueuePanel((v) => !v)}
-                  className={`px-2 py-1 rounded-xl text-[11px] sm:text-xs font-extrabold border cursor-pointer transition ${
-                    showQueuePanel || slipQueue.length > 0
-                      ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
-                      : 'bg-white text-slate-700 border-slate-300'
-                  }`}
-                >
-                  📋 কিউ ({convertToBengaliNumbers(slipQueue.length)})
+                  <span>✏️</span>
+                  <span>ভোটার তথ্য এডিট</span>
                 </button>
               </div>
             </div>
 
-            {/* Optional Multi-Voter Batch Queue Panel */}
-            {(showQueuePanel || slipQueue.length > 0) && (
-              <div className="bg-indigo-50/60 border-b border-indigo-200 px-3 sm:px-5 py-2 shrink-0 space-y-2 max-h-[34dvh] overflow-y-auto overscroll-contain">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="text-[11px] sm:text-xs font-extrabold text-slate-900">
-                    📋 একসাথে প্রিন্ট কিউ ({convertToBengaliNumbers(slipQueue.length)} জন)
+            {/* Queued Voters Strip ONLY when multiple voters were added via একসাথে */}
+            {slipQueue.length > 1 && (
+              <div className="bg-emerald-50/80 border-b border-emerald-200 px-3 sm:px-5 py-1.5 shrink-0 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-[11px] font-extrabold text-emerald-950">
+                    📋 একসাথে প্রিন্ট তালিকা:
                   </span>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        isCurrentInQueue
-                          ? handleRemoveFromQueue(voterData)
-                          : handleAddSingleToQueue(voterData)
-                      }
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer ${
-                        isCurrentInQueue
-                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                          : 'bg-indigo-600 text-white'
-                      }`}
+                  {slipQueue.map((item, idx) => (
+                    <span
+                      key={getVoterUniqueKey(item)}
+                      className="inline-flex items-center gap-1 bg-white border border-emerald-300 text-slate-900 px-2 py-0.5 rounded-lg text-[11px] font-bold"
                     >
-                      {isCurrentInQueue ? '✓ বর্তমান ভোটার যুক্ত' : '➕ বর্তমান ভোটার যোগ'}
-                    </button>
-
-                    {slipQueue.length > 0 && (
                       <button
                         type="button"
-                        onClick={handleClearQueue}
-                        className="px-2 py-1 bg-red-50 text-red-600 rounded-lg text-[11px] font-bold cursor-pointer"
+                        onClick={() => setVoterData(item)}
+                        className="hover:underline cursor-pointer truncate max-w-[120px]"
                       >
-                        খালি করুন
+                        {convertToBengaliNumbers(idx + 1)}. {item.name}
                       </button>
-                    )}
-
-                    {showQueuePanel && (
                       <button
                         type="button"
-                        onClick={() => setShowQueuePanel(false)}
-                        className="px-2 py-1 bg-white border border-slate-200 text-slate-600 rounded-lg text-[11px] font-bold cursor-pointer"
+                        onClick={() => handleRemoveFromQueue(item)}
+                        className="text-red-500 font-black cursor-pointer"
                       >
                         ✕
                       </button>
-                    )}
-                  </div>
+                    </span>
+                  ))}
                 </div>
-
-                {showQueuePanel && (
-                  <div className="space-y-1.5">
-                    <input
-                      type="text"
-                      value={queueSearchQuery}
-                      onChange={(e) => setQueueSearchQuery(e.target.value)}
-                      placeholder="🔍 অন্য ভোটারের নাম, পিতার নাম বা ক্রমিক নং লিখে কিউতে যোগ করুন..."
-                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-600"
-                    />
-                    {queueSearchQuery.trim() !== '' && (
-                      <div className="bg-white rounded-xl border border-slate-200 p-1.5 max-h-32 overflow-y-auto overscroll-contain space-y-1">
-                        {queueSearchResults.length === 0 ? (
-                          <div className="text-xs text-red-500 py-1 text-center font-semibold">
-                            কোনো ভোটার পাওয়া যায়নি
-                          </div>
-                        ) : (
-                          queueSearchResults.map((v) => {
-                            const inQ = isVoterInSlipQueue(v, slipQueue);
-                            return (
-                              <div
-                                key={getVoterUniqueKey(v)}
-                                className="flex items-center justify-between gap-2 p-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs"
-                              >
-                                <div className="min-w-0 truncate">
-                                  <b className="text-indigo-700">#{v.serialNo}</b> {v.name}{' '}
-                                  <span className="text-slate-500 text-[11px]">
-                                    ({v.fatherName || '-'})
-                                  </span>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    inQ ? handleRemoveFromQueue(v) : handleAddSingleToQueue(v)
-                                  }
-                                  className={`px-2 py-0.5 rounded-md text-[11px] font-bold shrink-0 cursor-pointer ${
-                                    inQ
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : 'bg-indigo-600 text-white'
-                                  }`}
-                                >
-                                  {inQ ? '✓ যুক্ত' : '➕ নিন'}
-                                </button>
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {slipQueue.length > 0 && (
-                  <div className="flex flex-wrap gap-1">
-                    {slipQueue.map((item, idx) => (
-                      <div
-                        key={getVoterUniqueKey(item)}
-                        className="inline-flex items-center gap-1 bg-white border border-slate-300 text-slate-900 px-2 py-0.5 rounded-lg text-[11px] font-bold"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setVoterData(item)}
-                          className="hover:underline cursor-pointer truncate max-w-[150px]"
-                        >
-                          {convertToBengaliNumbers(idx + 1)}. {item.name} (#{item.serialNo})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveFromQueue(item)}
-                          className="text-red-500 font-black cursor-pointer"
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <button
+                  type="button"
+                  onClick={handleClearQueue}
+                  className="px-2 py-0.5 bg-white border border-red-200 text-red-600 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer"
+                >
+                  খালি করুন
+                </button>
               </div>
             )}
 
-            {/* =================================================================
-                MAIN WORKSPACE: PINNED AUTO-FIT HD PREVIEW + SMOOTH STUDIO SPLIT
-                ================================================================= */}
-            <div className="flex-1 min-h-0 w-full bg-slate-100/90 flex flex-col lg:flex-row overflow-hidden">
-              {/* LEFT / TOP PREVIEW STAGE (Measured by ResizeObserver for 100% Auto-Fit!) */}
-              <div
-                ref={previewStageRef}
-                className={`w-full min-w-0 overscroll-contain flex flex-col items-center justify-start ${
-                  sidePanel !== 'none'
-                    ? 'shrink-0 max-h-[43dvh] lg:max-h-none lg:h-full lg:w-[58%] overflow-y-auto p-2 sm:p-4 border-b lg:border-b-0 lg:border-r border-slate-200/90 space-y-2'
-                    : 'flex-1 min-h-0 overflow-y-auto p-2.5 sm:p-5 space-y-2.5'
-                }`}
-              >
-                {activePrintOption === 'bluetooth' ? (
-                  <div className="w-full min-w-0 flex flex-col items-center space-y-2">
-                    {/* Compact Physical Dimension & HD Status Strip */}
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 w-full max-w-xl bg-white px-2.5 py-1.5 rounded-xl border border-slate-200 text-[11px] sm:text-xs shadow-2xs">
-                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-black text-[10px] tracking-wide">
-                          HD
-                        </span>
-                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-900 border border-emerald-200 font-extrabold">
-                          {convertToBengaliNumbers(thermalMetrics.viewWidthMm)}×
-                          {convertToBengaliNumbers(thermalMetrics.viewHeightMm)} মিমি
-                        </span>
-                        <span className="text-[10px] text-slate-500 font-mono hidden sm:inline">
-                          ({thermalMetrics.viewWidthPx}×{thermalMetrics.viewHeightPx} ডট)
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setExactScalePreview((v) => !v)}
-                          className={`px-2 py-0.5 sm:py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
-                            exactScalePreview
-                              ? 'bg-slate-900 text-white border-slate-900'
-                              : 'bg-slate-50 text-slate-700 border-slate-200'
-                          }`}
-                          title="অটো স্ক্রিন ফিট বনাম ১:১ জুম"
-                        >
-                          {exactScalePreview ? '🔍 ১:১ জুম' : '📱 অটো ফিট'}
-                        </button>
-
-                        {bluetoothDevice ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (isAndroidNativeBluetooth()) refreshNativeBluetoothList();
-                              setShowBtPicker((prev) => !prev);
-                            }}
-                            className="text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 py-0.5 sm:py-1 rounded-lg font-bold text-[11px] cursor-pointer flex items-center gap-1"
-                          >
-                            <span>🟢</span>
-                            <span className="max-w-[76px] sm:max-w-[100px] truncate">
-                              {bluetoothDevice.name}
-                            </span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={handleConnectBluetooth}
-                            disabled={isConnectingBt}
-                            className="text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 py-0.5 sm:py-1 rounded-lg font-bold text-[11px] cursor-pointer"
-                          >
-                            {isConnectingBt ? 'খুঁজছি...' : '🔗 প্রিন্টার'}
-                          </button>
-                        )}
-                      </div>
+            {/* CLEAN FULL-STAGE HD PREVIEW */}
+            <div
+              ref={previewStageRef}
+              className="flex-1 min-h-0 w-full bg-slate-100/90 overflow-y-auto overscroll-contain p-3 sm:p-5 flex flex-col items-center justify-start space-y-2.5"
+            >
+              {activePrintOption === 'bluetooth' ? (
+                <div className="w-full min-w-0 flex flex-col items-center space-y-2.5">
+                  {/* Minimal Thermal Status Strip */}
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 w-full max-w-xl bg-white px-3 py-1.5 rounded-xl border border-slate-200 text-[11px] sm:text-xs shadow-2xs">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-black text-[10px]">
+                        HD
+                      </span>
+                      <span className="font-extrabold text-slate-800">
+                        {convertToBengaliNumbers(customSettings.paperWidthMm)}মিমি রোল •{' '}
+                        {customSettings.voterOnlyMode
+                          ? 'শুধু ভোটার তথ্য'
+                          : customSettings.thermalSlipStyle === 'classic' ||
+                            customSettings.orientation === 'portrait'
+                          ? 'ক্লাসিক স্লিপ'
+                          : 'ভিডিও ২-কলাম স্লিপ'}
+                      </span>
                     </div>
 
-                    {renderBluetoothManagerPanel()}
+                    {bluetoothDevice ? (
+                      <span className="text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg font-bold text-[11px] inline-flex items-center gap-1">
+                        <span>🟢</span>
+                        <span className="max-w-[110px] truncate">{bluetoothDevice.name}</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleConnectBluetooth}
+                        disabled={isConnectingBt}
+                        className="text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-0.5 rounded-lg font-bold text-[11px] cursor-pointer"
+                      >
+                        {isConnectingBt ? 'খুঁজছি...' : '🔗 প্রিন্টার সংযোগ'}
+                      </button>
+                    )}
+                  </div>
 
-                    {/* HD Thermal Paper Frame — Single persistent canvas, 100% Auto-Fit in Portrait & Landscape */}
-                    <div
-                      className={
-                        exactScalePreview
-                          ? 'w-full overflow-x-auto overscroll-x-contain py-1'
-                          : 'w-full flex flex-col items-center py-0.5 overflow-hidden'
-                      }
-                    >
-                      <div className={exactScalePreview ? 'w-max mx-auto px-1' : 'flex flex-col items-center max-w-full'}>
-                        {/* Top Breadth Dimension Indicator */}
-                        <div
-                          className="flex items-center gap-1.5 text-[10px] font-extrabold text-slate-600 mb-1 max-w-full"
-                          style={{
-                            width: `${(exactScalePreview ? thermalMetrics.viewWidthPx : thermalDisplaySize.width) + 16}px`,
-                          }}
-                        >
-                          <span className="h-px flex-1 bg-slate-400" />
-                          <span className="truncate">
-                            প্রস্থ: {convertToBengaliNumbers(thermalMetrics.viewWidthMm)} মিমি (
-                            {thermalMetrics.orientation === 'landscape'
-                              ? `${convertToBengaliNumbers(customSettings.paperWidthMm)}মিমি আড়াআড়ি`
-                              : `${convertToBengaliNumbers(customSettings.paperWidthMm)}মিমি রোল`}
-                            )
-                          </span>
-                          <span className="h-px flex-1 bg-slate-400" />
+                  {renderBluetoothManagerPanel()}
+
+                  {/* HD Thermal Paper Frame */}
+                  <div className="w-full flex flex-col items-center py-0.5 overflow-hidden">
+                    <div className="flex flex-col items-center max-w-full">
+                      <div
+                        className="flex items-center gap-1.5 text-[10px] font-extrabold text-slate-600 mb-1 max-w-full"
+                        style={{ width: `${thermalDisplaySize.width + 16}px` }}
+                      >
+                        <span className="h-px flex-1 bg-slate-400" />
+                        <span className="truncate">
+                          প্রস্থ: {convertToBengaliNumbers(thermalMetrics.viewWidthMm)} মিমি
+                        </span>
+                        <span className="h-px flex-1 bg-slate-400" />
+                      </div>
+
+                      <div className="flex items-stretch justify-center gap-1.5 max-w-full">
+                        <div className="bg-white p-2 rounded-[3px] shadow-[0_8px_28px_rgba(15,23,42,0.12)] ring-1 ring-slate-300/90 shrink-0">
+                          <canvas
+                            ref={previewCanvasRef}
+                            style={{
+                              width: `${thermalDisplaySize.width}px`,
+                              height: `${thermalDisplaySize.height}px`,
+                            }}
+                            className="block bg-white"
+                          />
                         </div>
 
-                        <div className="flex items-stretch justify-center gap-1.5 max-w-full">
-                          {/* Crisp Studio Paper Ticket Sheet (No harsh CSS contrast filter!) */}
-                          <div className="bg-white p-2 rounded-[3px] shadow-[0_8px_28px_rgba(15,23,42,0.12)] ring-1 ring-slate-300/90 shrink-0">
-                            <canvas
-                              ref={previewCanvasRef}
-                              style={{
-                                width: `${exactScalePreview ? thermalMetrics.viewWidthPx : thermalDisplaySize.width}px`,
-                                height: `${exactScalePreview ? thermalMetrics.viewHeightPx : thermalDisplaySize.height}px`,
-                              }}
-                              className="block bg-white"
-                            />
-                          </div>
-
-                          {/* Side Length Dimension Indicator */}
-                          <div className="flex flex-col items-center justify-between text-[10px] font-extrabold text-slate-600 py-1 w-4 shrink-0">
-                            <span className="w-px flex-1 bg-slate-400" />
-                            <span
-                              className="py-1 whitespace-nowrap"
-                              style={{ writingMode: 'vertical-rl' }}
-                            >
-                              দৈর্ঘ্য: {convertToBengaliNumbers(thermalMetrics.viewHeightMm)} মিমি
-                            </span>
-                            <span className="w-px flex-1 bg-slate-400" />
-                          </div>
+                        <div className="flex flex-col items-center justify-between text-[10px] font-extrabold text-slate-600 py-1 w-4 shrink-0">
+                          <span className="w-px flex-1 bg-slate-400" />
+                          <span
+                            className="py-1 whitespace-nowrap"
+                            style={{ writingMode: 'vertical-rl' }}
+                          >
+                            দৈর্ঘ্য: {convertToBengaliNumbers(thermalMetrics.viewHeightMm)} মিমি
+                          </span>
+                          <span className="w-px flex-1 bg-slate-400" />
                         </div>
                       </div>
                     </div>
                   </div>
-                ) : (
-                  /* TRUE WYSIWYG NORMAL CARD / PAGE PREVIEW WITH AUTOMATIC FRAME FIT */
-                  <div className="w-full min-w-0 flex flex-col items-center space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 w-full max-w-xl bg-white px-2.5 py-1.5 rounded-xl border border-slate-200 text-[11px] sm:text-xs shadow-2xs">
-                      <span className="font-extrabold text-slate-800">
-                        🖨️ পেজ প্রিভিউ •{' '}
-                        {customSettings.orientation === 'landscape'
-                          ? 'ল্যান্ডস্কেপ'
-                          : 'প্রোর্ট্রেট'}
-                      </span>
-                      <span className="text-indigo-700 font-bold text-[11px]">
-                        {pageLayoutMode === 'sheet4'
-                          ? '৪টি কার্ড/পেজ'
-                          : pageLayoutMode === 'sheet6'
-                          ? '৬টি কার্ড/পেজ'
-                          : pageLayoutMode === 'sheet8'
-                          ? '৮টি কার্ড/পেজ'
-                          : 'সিঙ্গেল কার্ড'}{' '}
-                        • {colorMode === 'bw' ? 'সাদাকালো' : 'রঙিন'}
-                      </span>
-                    </div>
+                </div>
+              ) : (
+                /* REGULAR PRINT WYSIWYG PREVIEW (Uses Independent normalEffectiveCandidate) */
+                <div className="w-full min-w-0 flex flex-col items-center space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 w-full max-w-xl bg-white px-3 py-1.5 rounded-xl border border-slate-200 text-[11px] sm:text-xs shadow-2xs">
+                    <span className="font-extrabold text-slate-800">
+                      🖨️ সাধারণ প্রিন্ট প্রিভিউ •{' '}
+                      {normalCustomSettings.orientation === 'landscape'
+                        ? 'ল্যান্ডস্কেপ'
+                        : 'প্রোর্ট্রেট'}
+                    </span>
+                    <span className="text-indigo-700 font-bold text-[11px]">
+                      {pageLayoutMode === 'sheet4'
+                        ? '৪টি কার্ড/পেজ'
+                        : pageLayoutMode === 'sheet6'
+                        ? '৬টি কার্ড/পেজ'
+                        : pageLayoutMode === 'sheet8'
+                        ? '৮টি কার্ড/পেজ'
+                        : 'সিঙ্গেল কার্ড'}{' '}
+                      • {colorMode === 'bw' ? 'সাদাকালো' : 'রঙিন'}
+                    </span>
+                  </div>
 
-                    <div className="w-full flex justify-center py-0.5 overflow-hidden">
+                  <div className="w-full flex justify-center py-0.5 overflow-hidden">
+                    <div
+                      className="bg-white rounded-[3px] shadow-[0_8px_28px_rgba(15,23,42,0.12)] ring-1 ring-slate-300/90 overflow-hidden shrink-0"
+                      style={{
+                        width: `${normalDisplayMetrics.scaledW}px`,
+                        height: `${normalDisplayMetrics.scaledH}px`,
+                      }}
+                    >
                       <div
-                        className="bg-white rounded-[3px] shadow-[0_8px_28px_rgba(15,23,42,0.12)] ring-1 ring-slate-300/90 overflow-hidden shrink-0"
+                        ref={normalCardInnerRef}
+                        className="bg-white p-2.5"
                         style={{
-                          width: `${normalDisplayMetrics.scaledW}px`,
-                          height: `${normalDisplayMetrics.scaledH}px`,
+                          width: `${normalDisplayMetrics.naturalW}px`,
+                          transform: `scale(${normalDisplayMetrics.scale})`,
+                          transformOrigin: 'top left',
                         }}
                       >
+                        <style>{normalPreviewCss}</style>
                         <div
-                          ref={normalCardInnerRef}
-                          className="bg-white p-2.5"
-                          style={{
-                            width: `${normalDisplayMetrics.naturalW}px`,
-                            transform: `scale(${normalDisplayMetrics.scale})`,
-                            transformOrigin: 'top left',
-                          }}
-                        >
-                          <style>{normalPreviewCss}</style>
-                          <div
-                            className="slips-container"
-                            dangerouslySetInnerHTML={{ __html: normalPreviewHtml }}
-                          />
-                        </div>
+                          className="slips-container"
+                          dangerouslySetInnerHTML={{ __html: normalPreviewHtml }}
+                        />
                       </div>
                     </div>
                   </div>
-                )}
-              </div>
-
-              {/* RIGHT / BOTTOM SCROLLABLE LIVE CUSTOMIZER OR VOTER EDITOR */}
-              {sidePanel !== 'none' && (
-                <div className="flex-1 min-h-0 w-full lg:w-[42%] overflow-y-auto overscroll-contain p-2.5 sm:p-4 bg-slate-50">
-                  {sidePanel === 'customize' && (
-                    <div className="w-full max-w-md mx-auto">
-                      {renderLiveCustomizerStudio()}
-                    </div>
-                  )}
-
-                  {sidePanel === 'voter_edit' && (
-                    <div className="w-full max-w-md mx-auto bg-white rounded-2xl border border-amber-300 shadow-sm p-3.5 space-y-2.5 text-xs">
-                      <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                        <h4 className="font-black text-slate-900 text-xs sm:text-sm">
-                          ✏️ ভোটারের তথ্য এডিট করুন
-                        </h4>
-                        <div className="flex items-center gap-1.5">
-                          {voter && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setVoterData(voter);
-                                showNotice('🔄 মূল ভোটারের তথ্য পুনরায় আনা হয়েছে।');
-                              }}
-                              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] cursor-pointer"
-                            >
-                              🔄 রিসেট
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setSidePanel('none')}
-                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer"
-                          >
-                            ✓ সম্পন্ন
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div className="sm:col-span-2">
-                          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">
-                            ভোটারের নাম
-                          </label>
-                          <input
-                            type="text"
-                            value={voterData.name || ''}
-                            onChange={(e) => setVoterData({ ...voterData, name: e.target.value })}
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-bold text-slate-900"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">
-                            ক্রমিক নং
-                          </label>
-                          <input
-                            type="text"
-                            value={voterData.serialNo || ''}
-                            onChange={(e) =>
-                              setVoterData({ ...voterData, serialNo: e.target.value })
-                            }
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-bold"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">
-                            ভোটার আইডি নং
-                          </label>
-                          <input
-                            type="text"
-                            value={voterData.voterId || ''}
-                            onChange={(e) =>
-                              setVoterData({ ...voterData, voterId: e.target.value })
-                            }
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">
-                            পিতা / স্বামীর নাম
-                          </label>
-                          <input
-                            type="text"
-                            value={voterData.fatherName || ''}
-                            onChange={(e) =>
-                              setVoterData({ ...voterData, fatherName: e.target.value })
-                            }
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">
-                            মাতার নাম
-                          </label>
-                          <input
-                            type="text"
-                            value={voterData.motherName || ''}
-                            onChange={(e) =>
-                              setVoterData({ ...voterData, motherName: e.target.value })
-                            }
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">
-                            জন্ম তারিখ
-                          </label>
-                          <input
-                            type="text"
-                            value={voterData.dob || ''}
-                            onChange={(e) => setVoterData({ ...voterData, dob: e.target.value })}
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">
-                            পেশা
-                          </label>
-                          <input
-                            type="text"
-                            value={voterData.profession || ''}
-                            onChange={(e) =>
-                              setVoterData({ ...voterData, profession: e.target.value })
-                            }
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">
-                            এলাকা / গ্রাম
-                          </label>
-                          <input
-                            type="text"
-                            value={voterData.villageName || ''}
-                            onChange={(e) =>
-                              setVoterData({ ...voterData, villageName: e.target.value })
-                            }
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">
-                            ঠিকানা
-                          </label>
-                          <input
-                            type="text"
-                            value={voterData.address || ''}
-                            onChange={(e) =>
-                              setVoterData({ ...voterData, address: e.target.value })
-                            }
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  )}
                 </div>
               )}
             </div>
 
-            {/* Bottom Immediate Print Action Bar (Safe-area aware & mobile fitted) */}
-            <div className="bg-white border-t border-slate-200 px-2.5 py-2 sm:px-5 sm:py-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-between gap-2 shrink-0">
+            {/* Bottom Print Action Bar */}
+            <div className="bg-white border-t border-slate-200 px-3 py-2.5 sm:px-5 sm:py-3 pb-[max(0.6rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-2 shrink-0">
               {activePrintOption === 'bluetooth' ? (
                 <>
-                  <div className="flex items-center gap-1.5 flex-wrap flex-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-1 min-w-0">
                     <button
                       type="button"
                       onClick={() => handlePrintBluetooth([voterData])}
                       disabled={isPrintingBt}
-                      className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-black px-3.5 sm:px-6 py-2 sm:py-2.5 rounded-xl text-xs sm:text-sm shadow-md cursor-pointer transition flex items-center justify-center gap-1.5"
+                      className="flex-1 sm:flex-initial bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-black px-4 sm:px-6 py-2.5 rounded-xl text-xs sm:text-sm shadow-md cursor-pointer transition flex items-center justify-center gap-1.5"
                     >
                       <span>⚡</span>
                       <span>
@@ -2518,66 +1978,43 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
                         type="button"
                         onClick={() => handlePrintBluetooth(slipQueue)}
                         disabled={isPrintingBt}
-                        className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold px-3 py-2 sm:py-2.5 rounded-xl text-xs cursor-pointer transition"
+                        className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold px-3.5 py-2.5 rounded-xl text-xs cursor-pointer transition shrink-0"
                       >
-                        📋 সব ({convertToBengaliNumbers(slipQueue.length)})
+                        📋 একসাথে প্রিন্ট
                       </button>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleNormalPrint(effectiveBatchVoters, pageLayoutMode)}
-                      className="px-2.5 sm:px-3.5 py-2 sm:py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-extrabold text-[11px] sm:text-xs cursor-pointer transition"
-                    >
-                      🖨️ পেজ প্রিন্ট
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleDownloadImage}
-                      className="px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] sm:text-xs cursor-pointer transition"
-                    >
-                      💾 সেভ
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDownloadImage}
+                    className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer transition shrink-0"
+                  >
+                    💾 ছবি সেভ
+                  </button>
                 </>
               ) : (
                 <>
-                  <div className="flex items-center gap-1.5 flex-wrap flex-1 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => handleNormalPrint(effectiveBatchVoters, pageLayoutMode)}
-                      className="bg-indigo-600 hover:bg-indigo-700 text-white font-black px-4 sm:px-6 py-2 sm:py-2.5 rounded-xl text-xs sm:text-sm shadow-md cursor-pointer transition flex items-center justify-center gap-1.5"
-                    >
-                      <span>🖨️</span>
-                      <span>
-                        {slipQueue.length > 1
-                          ? `প্রিন্ট করুন (${convertToBengaliNumbers(slipQueue.length)} জন)`
-                          : 'এখনই প্রিন্ট করুন'}
-                      </span>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleNormalPrint(effectiveBatchVoters, pageLayoutMode)}
+                    className="flex-1 sm:flex-initial bg-indigo-600 hover:bg-indigo-700 text-white font-black px-5 sm:px-7 py-2.5 rounded-xl text-xs sm:text-sm shadow-md cursor-pointer transition flex items-center justify-center gap-1.5"
+                  >
+                    <span>🖨️</span>
+                    <span>
+                      {slipQueue.length > 1
+                        ? 'একসাথে সাধারণ প্রিন্ট করুন'
+                        : 'সাধারণ প্রিন্ট করুন'}
+                    </span>
+                  </button>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handlePrintBluetooth([voterData])}
-                      disabled={isPrintingBt}
-                      className="px-2.5 sm:px-3.5 py-2 sm:py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-extrabold text-[11px] sm:text-xs cursor-pointer transition"
-                    >
-                      📶 থার্মাল
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleDownloadImage}
-                      className="px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] sm:text-xs cursor-pointer transition"
-                    >
-                      💾 সেভ
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDownloadImage}
+                    className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer transition shrink-0"
+                  >
+                    💾 ছবি সেভ
+                  </button>
                 </>
               )}
             </div>
@@ -2585,502 +2022,859 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
         )}
 
         {/* =====================================================================
-            SCREEN 2: FULL TEMPLATE & CANDIDATE SETTINGS PAGE
+            SCREEN 2: DEDICATED VOTER INFO EDIT VIEW (ভোটার তথ্য এডিট)
             ===================================================================== */}
-        {activeScreen === 'settings' && (
+        {activeScreen === 'voter_edit' && (
           <>
-            <div className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5 space-y-4 bg-slate-50">
-              {/* 1. DEFAULT CANDIDATE & TEMPLATE SELECTOR */}
-              <div className="bg-white rounded-2xl p-4 border border-slate-200 space-y-3">
-                <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-4 bg-slate-50">
+              <div className="max-w-2xl mx-auto bg-white rounded-2xl border border-amber-300 shadow-xs p-4 sm:p-5 space-y-3.5 text-xs">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
                   <div>
-                    <h4 className="font-extrabold text-slate-900 text-xs sm:text-sm">
-                      📌 ১. ডিফল্ট প্রার্থী ও স্লিপ টেমপ্লেট সিলেক্ট করুন ({convertToBengaliNumbers(candidatesList.length)}টি)
+                    <h4 className="font-black text-slate-900 text-sm">
+                      ✏️ স্লিপের জন্য ভোটার তথ্য এডিট করুন
                     </h4>
-                    <p className="text-[11px] text-slate-500">
-                      এখানে যা সিলেক্ট করে রাখবেন, স্লিপ প্রিন্টে ক্লিক করলে সেটিই সরাসরি সামনে আসবে
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      প্রিন্ট করার আগে কোনো বানান বা তথ্য ঠিক করতে চাইলে এখানে পরিবর্তন করুন
                     </p>
                   </div>
-
-                  <div className="flex items-center gap-2">
+                  {voter && (
                     <button
                       type="button"
-                      onClick={handleCreateCustomTemplate}
-                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-extrabold cursor-pointer transition"
-                    >
-                      ➕ নতুন কাস্টম স্লিপ
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleResetTemplates}
-                      className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[11px] font-bold cursor-pointer transition"
+                      onClick={() => {
+                        setVoterData(voter);
+                        showNotice('🔄 মূল ভোটারের তথ্য পুনরায় আনা হয়েছে।');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer shrink-0"
                     >
                       🔄 রিসেট
                     </button>
-                  </div>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {candidatesList.map((item) => {
-                    const isSelected = item.id === candidate.id;
-                    return (
-                      <div
-                        key={item.id}
-                        onClick={() => handleSelectDefaultCandidate(item)}
-                        className={`p-2.5 rounded-xl border transition cursor-pointer flex items-center justify-between gap-2.5 ${
-                          isSelected
-                            ? 'bg-indigo-50/90 border-indigo-600 ring-1 ring-indigo-600'
-                            : 'bg-slate-50/70 hover:bg-white border-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <img
-                            src={item.candidatePhotoUrl || './candidate-ataur.jpg'}
-                            alt={item.name}
-                            className="w-10 h-11 rounded-lg object-cover border border-slate-300 bg-white shrink-0"
-                            onError={(e) => {
-                              (e.target as HTMLImageElement).src = './candidate-default.jpg';
-                            }}
-                          />
-                          <div className="min-w-0">
-                            <div className="text-xs font-extrabold text-slate-900 truncate">
-                              {item.templateTitle || item.name}
-                            </div>
-                            <div className="text-[11px] text-slate-600 truncate">
-                              {item.candidateBadge} · মার্কা: <b>{item.symbolName}</b>
-                            </div>
-                            {isSelected && (
-                              <span className="inline-block text-[10px] font-extrabold text-emerald-700 bg-emerald-100 px-1.5 py-0.2 rounded-xs mt-0.5">
-                                ✓ ডিফল্ট
-                              </span>
-                            )}
-                          </div>
-                        </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      ভোটারের নাম
+                    </label>
+                    <input
+                      type="text"
+                      value={voterData.name || ''}
+                      onChange={(e) => setVoterData({ ...voterData, name: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-900"
+                    />
+                  </div>
 
-                        <div className="flex items-center gap-1 shrink-0">
-                          <img
-                            src={item.symbolPhotoUrl || './symbol-horse.png'}
-                            alt={item.symbolName}
-                            className="w-8 h-8 object-contain"
-                            onError={(e) => {
-                              (e.target as HTMLImageElement).src = './symbol-default.png';
-                            }}
-                          />
-                          {item.isCustom && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDeleteTemplate(item.id);
-                              }}
-                              className="w-6 h-6 rounded-full bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold flex items-center justify-center cursor-pointer"
-                            >
-                              ✕
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      ক্রমিক নং
+                    </label>
+                    <input
+                      type="text"
+                      value={voterData.serialNo || ''}
+                      onChange={(e) =>
+                        setVoterData({ ...voterData, serialNo: e.target.value })
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      ভোটার আইডি নং
+                    </label>
+                    <input
+                      type="text"
+                      value={voterData.voterId || ''}
+                      onChange={(e) =>
+                        setVoterData({ ...voterData, voterId: e.target.value })
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      পিতা / স্বামীর নাম
+                    </label>
+                    <input
+                      type="text"
+                      value={voterData.fatherName || ''}
+                      onChange={(e) =>
+                        setVoterData({ ...voterData, fatherName: e.target.value })
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      মাতার নাম
+                    </label>
+                    <input
+                      type="text"
+                      value={voterData.motherName || ''}
+                      onChange={(e) =>
+                        setVoterData({ ...voterData, motherName: e.target.value })
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      জন্ম তারিখ
+                    </label>
+                    <input
+                      type="text"
+                      value={voterData.dob || ''}
+                      onChange={(e) => setVoterData({ ...voterData, dob: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      লিঙ্গ
+                    </label>
+                    <input
+                      type="text"
+                      value={voterData.gender || ''}
+                      onChange={(e) => setVoterData({ ...voterData, gender: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      পেশা
+                    </label>
+                    <input
+                      type="text"
+                      value={voterData.profession || ''}
+                      onChange={(e) =>
+                        setVoterData({ ...voterData, profession: e.target.value })
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      এলাকা / গ্রাম
+                    </label>
+                    <input
+                      type="text"
+                      value={voterData.villageName || ''}
+                      onChange={(e) =>
+                        setVoterData({ ...voterData, villageName: e.target.value })
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      ঠিকানা
+                    </label>
+                    <input
+                      type="text"
+                      value={voterData.address || ''}
+                      onChange={(e) =>
+                        setVoterData({ ...voterData, address: e.target.value })
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
                 </div>
               </div>
 
-              {/* 2. SLIP LAYOUT STYLE & PRINT PAGE PREFERENCES */}
-              <div className="bg-white rounded-2xl p-4 border border-slate-200 space-y-4">
-                <div>
-                  <label className="block text-xs font-extrabold text-slate-900 mb-2">
-                    🎨 ২. ভোটার কার্ডের ডিফল্ট ডিজাইন লেআউট বেছে নিন (৬টি স্টাইল):
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                    {SLIP_DESIGN_STYLES.map((st) => (
-                      <button
-                        key={st.id}
-                        type="button"
-                        onClick={() => updateCandidateField({ designStyle: st.id })}
-                        className={`p-2.5 rounded-xl border text-left cursor-pointer transition ${
-                          currentStyle === st.id
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-slate-50 hover:bg-white text-slate-800 border-slate-200'
-                        }`}
-                      >
-                        <div className="text-xs font-extrabold">{st.title}</div>
-                        <div
-                          className={`text-[10px] mt-0.5 ${
-                            currentStyle === st.id ? 'text-slate-300' : 'text-slate-500'
-                          }`}
-                        >
-                          {st.subtitle}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
+              {/* Optional Multi-Voter Search & Add to Batch Queue */}
+              <div className="max-w-2xl mx-auto bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-extrabold text-slate-800">
+                    ➕ একসাথে একাধিক ভোটার স্লিপ প্রিন্ট করতে যুক্ত করুন
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isCurrentInQueue
+                        ? handleRemoveFromQueue(voterData)
+                        : handleAddSingleToQueue(voterData)
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer ${
+                      isCurrentInQueue
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                        : 'bg-indigo-600 text-white'
+                    }`}
+                  >
+                    {isCurrentInQueue ? '✓ বর্তমান ভোটার যুক্ত' : '➕ বর্তমান ভোটার যোগ'}
+                  </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-200">
-                  <div>
-                    <label className="block text-xs font-extrabold text-slate-800 mb-1.5">
-                      📄 পেজ প্রিন্টে এক পেজে কয়টি কার্ড থাকবে:
-                    </label>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {[
-                        { id: 'sheet4', label: '৪টি কার্ড (এক পেজে ৪টি)' },
-                        { id: 'sheet6', label: '৬টি কার্ড (এক পেজে ৬টি)' },
-                        { id: 'sheet8', label: '৮টি কার্ড (এক পেজে ৮টি)' },
-                        { id: 'single', label: '১টি বড় সিঙ্গেল কার্ড' },
-                      ].map((opt) => (
+                <input
+                  type="text"
+                  value={queueSearchQuery}
+                  onChange={(e) => setQueueSearchQuery(e.target.value)}
+                  placeholder="🔍 অন্য ভোটারের নাম, পিতার নাম বা ক্রমিক নং লিখে খুঁজুন..."
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-600"
+                />
+
+                {queueSearchQuery.trim() !== '' && (
+                  <div className="bg-slate-50 rounded-xl border border-slate-200 p-2 max-h-40 overflow-y-auto overscroll-contain space-y-1">
+                    {queueSearchResults.length === 0 ? (
+                      <div className="text-xs text-red-500 py-1 text-center font-semibold">
+                        কোনো ভোটার পাওয়া যায়নি
+                      </div>
+                    ) : (
+                      queueSearchResults.map((v) => {
+                        const inQ = isVoterInSlipQueue(v, slipQueue);
+                        return (
+                          <div
+                            key={getVoterUniqueKey(v)}
+                            className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-slate-200 text-xs"
+                          >
+                            <div className="min-w-0 truncate">
+                              <b className="text-indigo-700">#{v.serialNo}</b> {v.name}{' '}
+                              <span className="text-slate-500 text-[11px]">
+                                ({v.fatherName || '-'})
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                inQ ? handleRemoveFromQueue(v) : handleAddSingleToQueue(v)
+                              }
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold shrink-0 cursor-pointer ${
+                                inQ
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-indigo-600 text-white'
+                              }`}
+                            >
+                              {inQ ? '✓ যুক্ত' : '➕ নিন'}
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-white border-t border-slate-200 px-4 py-3 sm:px-6 pb-[max(0.6rem,env(safe-area-inset-bottom))] flex items-center justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setActiveScreen('preview')}
+                className="w-full sm:w-auto px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-black cursor-pointer"
+              >
+                ✓ সম্পন্ন — প্রিভিউ দেখুন
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* =====================================================================
+            SCREEN 3: SEPARATE SETTINGS FOR THERMAL PRINT vs REGULAR PRINT
+            ===================================================================== */}
+        {activeScreen === 'settings' && (
+          <>
+            {/* Top Mode Switcher inside Settings: Separate Thermal vs Regular Print Settings */}
+            <div className="bg-white border-b border-slate-200 px-3.5 sm:px-5 py-2.5 shrink-0">
+              <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-2xl gap-1 max-w-xl mx-auto">
+                <button
+                  type="button"
+                  onClick={() => setActivePrintOption('bluetooth')}
+                  className={`py-2 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                    activePrintOption === 'bluetooth'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:text-slate-950'
+                  }`}
+                >
+                  <span>📶</span>
+                  <span>থার্মাল প্রিন্ট সেটিংস</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActivePrintOption('normal')}
+                  className={`py-2 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                    activePrintOption === 'normal'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:text-slate-950'
+                  }`}
+                >
+                  <span>🖨️</span>
+                  <span>সাধারণ প্রিন্ট সেটিংস</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5 space-y-4 bg-slate-50">
+              {activePrintOption === 'bluetooth' ? (
+                /* ---------------------------------------------------------------
+                   TAB A: THERMAL PRINT SETTINGS (Completely Independent!)
+                   --------------------------------------------------------------- */
+                <>
+                  {/* 1. Bluetooth Thermal Printer Connection */}
+                  <div className="bg-white rounded-2xl p-4 border border-emerald-200 space-y-3 text-xs">
+                    <h4 className="font-black text-slate-900 text-xs sm:text-sm">
+                      📶 ১. ব্লুটুথ থার্মাল প্রিন্টার সংযোগ ও টেস্ট প্রিন্ট
+                    </h4>
+                    {bluetoothDevice ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 rounded-xl">
+                        <span className="font-extrabold text-emerald-900 truncate">
+                          🟢 সংযুক্ত: {bluetoothDevice.name}
+                        </span>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={handleTestBluetoothPrint}
+                            disabled={isTestingBt}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-extrabold cursor-pointer"
+                          >
+                            {isTestingBt ? '⏳ টেস্ট...' : '🧪 টেস্ট প্রিন্ট'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isAndroidNativeBluetooth()) refreshNativeBluetoothList();
+                              setShowBtPicker((prev) => !prev);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-indigo-700 font-bold cursor-pointer"
+                          >
+                            প্রিন্টার বদলান
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleDisconnectBluetooth}
+                            className="px-2.5 py-1 rounded-lg bg-white border border-red-200 text-red-600 font-bold cursor-pointer"
+                          >
+                            ডিসকানেক্ট
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleConnectBluetooth}
+                        disabled={isConnectingBt}
+                        className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-extrabold cursor-pointer"
+                      >
+                        📶 {isConnectingBt ? 'খুঁজছি...' : 'ব্লুটুথ প্রিন্টার পেয়ার / কানেক্ট করুন'}
+                      </button>
+                    )}
+                    {renderBluetoothManagerPanel()}
+                  </div>
+
+                  {/* 2. Thermal Slip Layout, Orientation, Paper Width, B&W & Darkness */}
+                  <div className="bg-white rounded-2xl p-4 border border-slate-200 space-y-4 text-xs">
+                    <h4 className="font-black text-slate-900 text-xs sm:text-sm">
+                      📐 ২. থার্মাল স্লিপের ধরন, মাপ ও কালার সেটিংস
+                    </h4>
+
+                    <div>
+                      <label className="block font-extrabold text-slate-700 mb-1.5">
+                        থার্মাল স্লিপের ধরন নির্বাচন করুন:
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <button
-                          key={opt.id}
                           type="button"
                           onClick={() =>
-                            handleUpdatePrintPrefs(opt.id as PrintLayoutMode, colorMode)
+                            updateCustomSettings({
+                              voterOnlyMode: false,
+                              orientation: 'landscape',
+                              thermalSlipStyle: 'video_split',
+                            })
                           }
-                          className={`px-2.5 py-2 rounded-xl border text-xs font-bold cursor-pointer transition ${
-                            pageLayoutMode === opt.id
+                          className={`py-2.5 px-3 rounded-xl border font-extrabold cursor-pointer transition ${
+                            !customSettings.voterOnlyMode &&
+                            customSettings.orientation === 'landscape' &&
+                            customSettings.thermalSlipStyle !== 'classic'
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-slate-50 text-slate-800 border-slate-200'
+                          }`}
+                        >
+                          🎬 ভিডিও ২-কলাম বক্স স্লিপ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateCustomSettings({
+                              voterOnlyMode: false,
+                              thermalSlipStyle: 'classic',
+                            })
+                          }
+                          className={`py-2.5 px-3 rounded-xl border font-extrabold cursor-pointer transition ${
+                            !customSettings.voterOnlyMode &&
+                            (customSettings.thermalSlipStyle === 'classic' ||
+                              customSettings.orientation === 'portrait')
                               ? 'bg-indigo-600 text-white border-indigo-600'
                               : 'bg-slate-50 text-slate-800 border-slate-200'
                           }`}
                         >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2.5">
-                    <div>
-                      <label className="block text-xs font-extrabold text-slate-800 mb-1.5">
-                        🎨 প্রিন্ট কালার মোড:
-                      </label>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleUpdatePrintPrefs(pageLayoutMode, 'bw')}
-                          className={`flex-1 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
-                            colorMode === 'bw'
-                              ? 'bg-slate-900 text-white border-slate-900'
-                              : 'bg-slate-50 text-slate-700 border-slate-200'
-                          }`}
-                        >
-                          ⚫ সাদাকালো প্রিন্ট
+                          🗳️ ক্লাসিক স্লিপ
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleUpdatePrintPrefs(pageLayoutMode, 'color')}
-                          className={`flex-1 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
-                            colorMode === 'color'
-                              ? 'bg-indigo-600 text-white border-indigo-600'
-                              : 'bg-slate-50 text-slate-700 border-slate-200'
+                          onClick={() =>
+                            updateCustomSettings({
+                              voterOnlyMode: true,
+                              orientation: 'landscape',
+                            })
+                          }
+                          className={`py-2.5 px-3 rounded-xl border font-extrabold cursor-pointer transition ${
+                            customSettings.voterOnlyMode
+                              ? 'bg-amber-600 text-white border-amber-600'
+                              : 'bg-slate-50 text-slate-800 border-slate-200'
                           }`}
                         >
-                          🎨 রঙিন প্রিন্ট
+                          🪪 শুধু ভোটার তথ্য (বড় ফন্ট)
                         </button>
                       </div>
                     </div>
 
-                    <div className="space-y-2">
-                      <label className="block text-xs font-extrabold text-slate-800 mb-1">
-                        📶 ব্লুটুথ থার্মাল প্রিন্টার সংযোগ:
-                      </label>
-                      {bluetoothDevice ? (
-                        <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-xl text-xs">
-                          <span className="font-bold text-emerald-800 truncate">
-                            🟢 সংযুক্ত: {bluetoothDevice.name}
-                          </span>
-                          <div className="flex items-center gap-2 shrink-0">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-extrabold text-slate-700 mb-1.5">
+                          থার্মাল অরিয়েন্টেশন:
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {(
+                            [
+                              { id: 'portrait', label: '📱 প্রোর্ট্রেট' },
+                              { id: 'landscape', label: '🖼️ ল্যান্ডস্কেপ' },
+                            ] as { id: SlipOrientation; label: string }[]
+                          ).map((o) => (
+                            <button
+                              key={o.id}
+                              type="button"
+                              onClick={() =>
+                                updateCustomSettings({
+                                  orientation: o.id,
+                                  thermalSlipStyle:
+                                    o.id === 'portrait'
+                                      ? 'classic'
+                                      : customSettings.thermalSlipStyle || 'video_split',
+                                })
+                              }
+                              className={`py-2 px-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
+                                customSettings.orientation === o.id
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-slate-50 text-slate-800 border-slate-200'
+                              }`}
+                            >
+                              {o.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block font-extrabold text-slate-700 mb-1.5">
+                          থার্মাল পেপার রোলের প্রস্থ:
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {(
+                            [
+                              { id: 58, label: '৫৮ মিমি রোল' },
+                              { id: 80, label: '৮০ মিমি রোল' },
+                            ] as { id: ThermalPaperWidthMm; label: string }[]
+                          ).map((pw) => (
+                            <button
+                              key={pw.id}
+                              type="button"
+                              onClick={() => updateCustomSettings({ paperWidthMm: pw.id })}
+                              className={`py-2 px-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
+                                customSettings.paperWidthMm === pw.id
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : 'bg-slate-50 text-slate-800 border-slate-200'
+                              }`}
+                            >
+                              {pw.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block font-extrabold text-slate-700 mb-1.5">
+                          থার্মাল কালার মোড:
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => updateCustomSettings({ thermalColorMode: 'bw' })}
+                            className={`py-2 px-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
+                              customSettings.thermalColorMode === 'bw'
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-slate-50 text-slate-800 border-slate-200'
+                            }`}
+                          >
+                            ⚫ সাদাকালো (B&amp;W)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateCustomSettings({ thermalColorMode: 'color' })}
+                            className={`py-2 px-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
+                              customSettings.thermalColorMode === 'color'
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-slate-50 text-slate-800 border-slate-200'
+                            }`}
+                          >
+                            🎨 রঙিন প্রিভিউ
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block font-extrabold text-slate-700 mb-1.5">
+                          থার্মাল কালির গাঢ়ত্ব (Darkness):
+                        </label>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(
+                            [
+                              { id: 'light', label: 'হালকা' },
+                              { id: 'normal', label: 'স্বাভাবিক' },
+                              { id: 'dark', label: 'গাঢ় কালো' },
+                            ] as const
+                          ).map((dk) => (
+                            <button
+                              key={dk.id}
+                              type="button"
+                              onClick={() => updateCustomSettings({ thermalDarkness: dk.id })}
+                              className={`py-2 rounded-xl border font-bold cursor-pointer ${
+                                customSettings.thermalDarkness === dk.id
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-slate-50 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              {dk.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-100">
+                      <div className="grid grid-cols-4 gap-1 sm:col-span-1">
+                        {(
+                          [
+                            { id: 'solid', label: 'সলিড' },
+                            { id: 'double', label: 'ডাবল' },
+                            { id: 'dashed', label: 'ড্যাশড' },
+                            { id: 'none', label: 'বর্ডারহীন' },
+                          ] as { id: SlipBorderStyle; label: string }[]
+                        ).map((bs) => (
+                          <button
+                            key={bs.id}
+                            type="button"
+                            onClick={() => updateCustomSettings({ borderStyle: bs.id })}
+                            className={`py-2 rounded-lg border font-bold cursor-pointer text-[11px] ${
+                              customSettings.borderStyle === bs.id
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-slate-50 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            {bs.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateCustomSettings({ swapPhotoSymbol: !customSettings.swapPhotoSymbol })
+                        }
+                        className={`py-2 px-3 rounded-xl border font-bold cursor-pointer ${
+                          customSettings.swapPhotoSymbol
+                            ? 'bg-amber-100 border-amber-400 text-amber-950'
+                            : 'bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        ⇄ ছবি ও মার্কা সাইড বদলান
+                      </button>
+
+                      <select
+                        value={fillMode}
+                        onChange={(e) =>
+                          updateCandidateField({ voterInfoMode: e.target.value as VoterInfoFillMode })
+                        }
+                        className="py-2 px-2.5 rounded-xl border border-slate-300 bg-white font-bold text-slate-800"
+                        aria-label="থার্মাল ভোটার তথ্য ফরম্যাট"
+                      >
+                        <option value="auto">ভোটার তথ্য: অটো পূরণ</option>
+                        <option value="lined">ভোটার তথ্য: দাগযুক্ত</option>
+                        <option value="blank">ভোটার তথ্য: খালি ফর্ম</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* 3. Thermal Sizing Sliders & Field Visibility */}
+                  {renderSizingAndFieldsCard(
+                    customSettings,
+                    updateCustomSettings,
+                    handleResetCustomSettings,
+                    'থার্মাল প্রিন্ট'
+                  )}
+
+                  {/* 4. Candidate Template & Text Editor */}
+                  {renderCandidateTemplateAndContentSection()}
+                </>
+              ) : (
+                /* ---------------------------------------------------------------
+                   TAB B: REGULAR PRINT SETTINGS (A4 / PDF — Completely Independent!)
+                   --------------------------------------------------------------- */
+                <>
+                  {/* 1. Regular Page Print Layout, Orientation & Color Mode */}
+                  <div className="bg-white rounded-2xl p-4 border border-indigo-200 space-y-4 text-xs">
+                    <h4 className="font-black text-slate-900 text-xs sm:text-sm">
+                      🖨️ ১. সাধারণ প্রিন্ট (A4 / PDF) পেজ লেআউট ও কালার সেটিংস
+                    </h4>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-extrabold text-slate-800 mb-1.5">
+                          📄 এক পেজে কয়টি কার্ড প্রিন্ট হবে:
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {[
+                            { id: 'sheet4', label: '৪টি কার্ড (এক পেজে ৪টি)' },
+                            { id: 'sheet6', label: '৬টি কার্ড (এক পেজে ৬টি)' },
+                            { id: 'sheet8', label: '৮টি কার্ড (এক পেজে ৮টি)' },
+                            { id: 'single', label: '১টি বড় সিঙ্গেল কার্ড' },
+                          ].map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                handleUpdatePrintPrefs(opt.id as PrintLayoutMode, colorMode)
+                              }
+                              className={`px-2.5 py-2 rounded-xl border font-bold cursor-pointer transition ${
+                                pageLayoutMode === opt.id
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-slate-50 text-slate-800 border-slate-200'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-3">
+                        <div>
+                          <label className="block font-extrabold text-slate-800 mb-1.5">
+                            🪪 সাধারণ প্রিন্টের ধরন:
+                          </label>
+                          <div className="grid grid-cols-2 gap-1.5">
                             <button
                               type="button"
-                              onClick={handleTestBluetoothPrint}
-                              disabled={isTestingBt}
-                              className="text-emerald-700 font-extrabold hover:underline cursor-pointer"
+                              onClick={() => updateNormalCustomSettings({ voterOnlyMode: false })}
+                              className={`py-2 px-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
+                                !normalCustomSettings.voterOnlyMode
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-slate-50 text-slate-800 border-slate-200'
+                              }`}
                             >
-                              {isTestingBt ? '⏳ টেস্ট...' : '🧪 টেস্ট'}
+                              🗳️ প্রার্থীসহ কার্ড
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                if (isAndroidNativeBluetooth()) refreshNativeBluetoothList();
-                                setShowBtPicker((prev) => !prev);
-                              }}
-                              className="text-indigo-700 font-bold hover:underline cursor-pointer"
+                              onClick={() => updateNormalCustomSettings({ voterOnlyMode: true })}
+                              className={`py-2 px-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
+                                normalCustomSettings.voterOnlyMode
+                                  ? 'bg-amber-600 text-white border-amber-600'
+                                  : 'bg-slate-50 text-slate-800 border-slate-200'
+                              }`}
                             >
-                              বদলান
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleDisconnectBluetooth}
-                              className="text-red-600 font-bold hover:underline cursor-pointer"
-                            >
-                              ডিসকানেক্ট
+                              🪪 শুধু ভোটার তথ্য
                             </button>
                           </div>
                         </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleConnectBluetooth}
-                          disabled={isConnectingBt}
-                          className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-extrabold cursor-pointer"
-                        >
-                          📶 {isConnectingBt ? 'খুঁজছি...' : 'ব্লুটুথ প্রিন্টার পেয়ার / কানেক্ট করুন'}
-                        </button>
-                      )}
-                      {activeScreen === 'settings' && renderBluetoothManagerPanel()}
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block font-extrabold text-slate-800 mb-1">
+                              অরিয়েন্টেশন:
+                            </label>
+                            <div className="grid grid-cols-2 gap-1">
+                              {(
+                                [
+                                  { id: 'portrait', label: 'প্রোর্ট্রেট' },
+                                  { id: 'landscape', label: 'ল্যান্ডস্কেপ' },
+                                ] as { id: SlipOrientation; label: string }[]
+                              ).map((o) => (
+                                <button
+                                  key={o.id}
+                                  type="button"
+                                  onClick={() => updateNormalCustomSettings({ orientation: o.id })}
+                                  className={`py-2 px-1.5 rounded-xl border font-bold cursor-pointer text-[11px] ${
+                                    normalCustomSettings.orientation === o.id
+                                      ? 'bg-slate-900 text-white border-slate-900'
+                                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                                  }`}
+                                >
+                                  {o.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div>
+                            <label className="block font-extrabold text-slate-800 mb-1">
+                              কালার মোড:
+                            </label>
+                            <div className="grid grid-cols-2 gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleUpdatePrintPrefs(pageLayoutMode, 'bw')}
+                                className={`py-2 px-1.5 rounded-xl border font-bold cursor-pointer text-[11px] ${
+                                  colorMode === 'bw'
+                                    ? 'bg-slate-900 text-white border-slate-900'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                                }`}
+                              >
+                                সাদাকালো
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleUpdatePrintPrefs(pageLayoutMode, 'color')}
+                                className={`py-2 px-1.5 rounded-xl border font-bold cursor-pointer text-[11px] ${
+                                  colorMode === 'color'
+                                    ? 'bg-indigo-600 text-white border-indigo-600'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                                }`}
+                              >
+                                রঙিন
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-100">
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            { id: 'solid', label: 'সলিড' },
+                            { id: 'double', label: 'ডাবল' },
+                            { id: 'dashed', label: 'ড্যাশড' },
+                            { id: 'none', label: 'বর্ডারহীন' },
+                          ] as { id: SlipBorderStyle; label: string }[]
+                        ).map((bs) => (
+                          <button
+                            key={bs.id}
+                            type="button"
+                            onClick={() => updateNormalCustomSettings({ borderStyle: bs.id })}
+                            className={`py-2 rounded-lg border font-bold cursor-pointer text-[11px] ${
+                              normalCustomSettings.borderStyle === bs.id
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-slate-50 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            {bs.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateNormalCustomSettings({
+                            swapPhotoSymbol: !normalCustomSettings.swapPhotoSymbol,
+                          })
+                        }
+                        className={`py-2 px-3 rounded-xl border font-bold cursor-pointer ${
+                          normalCustomSettings.swapPhotoSymbol
+                            ? 'bg-amber-100 border-amber-400 text-amber-950'
+                            : 'bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        ⇄ ছবি ও মার্কা সাইড বদলান
+                      </button>
+
+                      <select
+                        value={normalFillMode}
+                        onChange={(e) =>
+                          updateCandidateField({
+                            normalVoterInfoMode: e.target.value as VoterInfoFillMode,
+                          })
+                        }
+                        className="py-2 px-2.5 rounded-xl border border-slate-300 bg-white font-bold text-slate-800"
+                        aria-label="সাধারণ প্রিন্ট ভোটার তথ্য ফরম্যাট"
+                      >
+                        <option value="auto">ভোটার তথ্য: অটো পূরণ</option>
+                        <option value="lined">ভোটার তথ্য: দাগযুক্ত</option>
+                        <option value="blank">ভোটার তথ্য: খালি ফর্ম</option>
+                      </select>
                     </div>
                   </div>
-                </div>
-              </div>
 
-              {/* 3. CANDIDATE DETAILS, PHOTOS & ALL TEXT FIELDS */}
-              <div className="bg-white rounded-2xl p-4 border border-slate-200 space-y-4">
-                <h4 className="font-black text-slate-900 text-xs sm:text-sm">
-                  ✏️ ৩. প্রার্থীর নাম, ছবি, মার্কা ও কার্ডের সব লেখা পরিবর্তন করুন:
-                </h4>
-
-                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2.5">
-                  <label className="block text-xs font-extrabold text-slate-800">
-                    নির্বাচনী মার্কা গ্যালারি (অথবা নিজের ছবি আপলোড করুন):
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {ELECTION_SYMBOLS_GALLERY.map((sym) => {
-                      const activeSym = candidate.symbolName === sym.name;
-                      return (
-                        <button
-                          key={sym.id}
-                          type="button"
-                          onClick={() =>
-                            updateCandidateField({
-                              symbolName: sym.name,
-                              symbolCallout: sym.callout,
-                              symbolPhotoUrl: sym.imageUrl,
-                            })
-                          }
-                          className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition ${
-                            activeSym
-                              ? 'bg-indigo-600 text-white border-indigo-600'
-                              : 'bg-white hover:bg-indigo-50 text-slate-800 border-slate-200'
-                          }`}
-                        >
-                          <img
-                            src={sym.imageUrl}
-                            alt={sym.name}
-                            className="w-5 h-5 object-contain bg-white rounded-xs p-0.5"
-                          />
-                          <span>{sym.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                    <div className="bg-white p-2.5 rounded-xl border border-slate-200">
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        📷 প্রার্থীর ছবি আপলোড করুন:
+                  {/* 2. Regular Print 6 Card Design Styles */}
+                  {!normalCustomSettings.voterOnlyMode && (
+                    <div className="bg-white rounded-2xl p-4 border border-slate-200 space-y-2.5">
+                      <label className="block text-xs font-extrabold text-slate-900">
+                        🎨 ২. সাধারণ প্রিন্টের কার্ড ডিজাইন স্টাইল বেছে নিন (৬টি লেআউট):
                       </label>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={handleCandidatePhotoUpload}
-                        className="w-full text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-indigo-600 file:text-white hover:file:bg-indigo-700 cursor-pointer"
-                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {SLIP_DESIGN_STYLES.map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => updateCandidateField({ designStyle: st.id })}
+                            className={`p-2.5 rounded-xl border text-left cursor-pointer transition ${
+                              currentStyle === st.id
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-slate-50 hover:bg-white text-slate-800 border-slate-200'
+                            }`}
+                          >
+                            <div className="text-xs font-extrabold">{st.title}</div>
+                            <div
+                              className={`text-[10px] mt-0.5 ${
+                                currentStyle === st.id ? 'text-slate-300' : 'text-slate-500'
+                              }`}
+                            >
+                              {st.subtitle}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    <div className="bg-white p-2.5 rounded-xl border border-slate-200">
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        🖼️ কাস্টম মার্কার ছবি আপলোড করুন:
-                      </label>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={handleSymbolPhotoUpload}
-                        className="w-full text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-600 file:text-white hover:file:bg-emerald-700 cursor-pointer"
-                      />
-                    </div>
-                  </div>
-                </div>
+                  )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 text-xs">
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">টেমপ্লেটের নাম</label>
-                    <input
-                      type="text"
-                      value={candidate.templateTitle || ''}
-                      onChange={(e) => updateCandidateField({ templateTitle: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">উপরের ধর্মীয় লেখা</label>
-                    <input
-                      type="text"
-                      value={candidate.religiousHeader || ''}
-                      onChange={(e) => updateCandidateField({ religiousHeader: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">ডান কোণার ব্যাজ লেখা</label>
-                    <input
-                      type="text"
-                      value={candidate.cardBadgeText ?? ''}
-                      onChange={(e) => updateCandidateField({ cardBadgeText: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">নির্বাচনের শিরোনাম (১ম লাইন)</label>
-                    <input
-                      type="text"
-                      value={candidate.electionTitle || ''}
-                      onChange={(e) => updateCandidateField({ electionTitle: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-semibold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">আসন / ইউনিয়ন (২য় লাইন)</label>
-                    <input
-                      type="text"
-                      value={candidate.constituencyText || ''}
-                      onChange={(e) => updateCandidateField({ constituencyText: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-semibold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">কালো বক্সের পদবী</label>
-                    <input
-                      type="text"
-                      value={candidate.candidateBadge || ''}
-                      onChange={(e) =>
-                        updateCandidateField({
-                          candidateBadge: e.target.value,
-                          postTitle: e.target.value,
-                        })
-                      }
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">প্রার্থীর বিশেষণ / উপাধি</label>
-                    <input
-                      type="text"
-                      value={candidate.electionSubtitle || ''}
-                      onChange={(e) => updateCandidateField({ electionSubtitle: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">প্রার্থীর মূল নাম</label>
-                    <input
-                      type="text"
-                      value={candidate.name || ''}
-                      onChange={(e) =>
-                        updateCandidateField({ name: e.target.value, candidateName: e.target.value })
-                      }
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-black text-indigo-900"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">নামের পরের শব্দ (কে)</label>
-                    <input
-                      type="text"
-                      value={candidate.candidateSuffix ?? 'কে'}
-                      onChange={(e) => updateCandidateField({ candidateSuffix: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">মার্কার নাম</label>
-                    <input
-                      type="text"
-                      value={candidate.symbolName || ''}
-                      onChange={(e) => updateCandidateField({ symbolName: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">মার্কার আহ্বান লেখা</label>
-                    <input
-                      type="text"
-                      value={candidate.symbolCallout || ''}
-                      onChange={(e) => updateCandidateField({ symbolCallout: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">স্লোগান / অঙ্গীকার</label>
-                    <input
-                      type="text"
-                      value={candidate.sloganText || ''}
-                      onChange={(e) => updateCandidateField({ sloganText: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">ভোটকেন্দ্রের নাম</label>
-                    <input
-                      type="text"
-                      value={candidate.pollingCenter || ''}
-                      onChange={(e) => updateCandidateField({ pollingCenter: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-semibold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">ওয়ার্ড নং</label>
-                    <input
-                      type="text"
-                      value={candidate.wardNo || ''}
-                      onChange={(e) => updateCandidateField({ wardNo: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">ভোটার এলাকা</label>
-                    <input
-                      type="text"
-                      value={candidate.voterArea || ''}
-                      onChange={(e) => updateCandidateField({ voterArea: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">ফুটার বাম পাশ</label>
-                    <input
-                      type="text"
-                      value={candidate.footerLeftText || ''}
-                      onChange={(e) => updateCandidateField({ footerLeftText: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">ফুটার মাঝখান</label>
-                    <input
-                      type="text"
-                      value={candidate.footerCenterText || ''}
-                      onChange={(e) => updateCandidateField({ footerCenterText: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-bold mb-0.5">ফুটার ডান পাশ</label>
-                    <input
-                      type="text"
-                      value={candidate.footerRightText || ''}
-                      onChange={(e) => updateCandidateField({ footerRightText: e.target.value })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                </div>
-              </div>
+                  {/* 3. Regular Print Independent Sizing Sliders & Field Visibility */}
+                  {renderSizingAndFieldsCard(
+                    normalCustomSettings,
+                    updateNormalCustomSettings,
+                    handleResetNormalCustomSettings,
+                    'সাধারণ প্রিন্ট'
+                  )}
+
+                  {/* 4. Candidate Template & Text Editor */}
+                  {renderCandidateTemplateAndContentSection()}
+                </>
+              )}
             </div>
 
-            <div className="bg-white border-t border-slate-200 px-4 py-3 sm:px-6 flex items-center justify-between shrink-0">
-              <span className="text-xs text-slate-500 font-semibold">
-                ✅ সকল পরিবর্তন স্বয়ংক্রিয়ভাবে সেভ হয়েছে
+            <div className="bg-white border-t border-slate-200 px-4 py-3 sm:px-6 pb-[max(0.6rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-2 shrink-0">
+              <span className="text-[11px] sm:text-xs text-slate-500 font-semibold truncate">
+                ✅ {activePrintOption === 'bluetooth' ? 'থার্মাল প্রিন্ট' : 'সাধারণ প্রিন্ট'} সেটিং সংরক্ষিত হয়েছে
               </span>
               <button
                 type="button"
-                onClick={() => setActiveScreen('preview')}
-                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-black cursor-pointer"
+                onClick={() => {
+                  flushPendingCandidateSave();
+                  setActiveScreen('preview');
+                  showNotice(
+                    `✅ ${
+                      activePrintOption === 'bluetooth' ? 'থার্মাল প্রিন্ট' : 'সাধারণ প্রিন্ট'
+                    } সেটিং সংরক্ষিত হয়েছে!`
+                  );
+                }}
+                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-black cursor-pointer shrink-0"
               >
-                ✓ প্রিভিউ ও প্রিন্ট পেজে ফিরুন
+                ✓ সেভ ও প্রিভিউ দেখুন
               </button>
             </div>
           </>

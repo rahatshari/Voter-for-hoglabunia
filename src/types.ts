@@ -294,6 +294,8 @@ export interface CandidateProfile {
   footerCenterText?: string;
   footerRightText?: string;
   customSettings?: SlipCustomSettings;
+  normalPrintSettings?: SlipCustomSettings;
+  normalVoterInfoMode?: VoterInfoFillMode;
   isCustom?: boolean;
 }
 

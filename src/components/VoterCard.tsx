@@ -4,12 +4,12 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  FileText,
   Heart,
   MapPin,
   Phone,
   Plus,
   Printer,
-  QrCode,
   StickyNote,
 } from 'lucide-react';
 import { Voter, VoterAnnotation, VoterViewMode } from '../types';
@@ -406,69 +406,97 @@ export const VoterCard: React.FC<VoterCardProps> = ({
         </div>
       )}
 
-      {/* M3 Action Bar (Family option removed per requirement) */}
-      <div className="flex items-center justify-between gap-1.5 mt-3.5 pt-3 border-t border-[var(--md-outline-variant)]/50 flex-wrap">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {onOpenDetail && (
-            <button
-              type="button"
-              onClick={() => onOpenDetail(voter, 'info')}
-              className="m3-btn-tonal h-8 px-3 text-xs inline-flex items-center gap-1.5"
-              title="ভোটার তথ্য পোস্টার কার্ড, PRINT, SMS, SHARE ও QR কোড"
-            >
-              <QrCode className="w-3.5 h-3.5" />
-              <span>ভোটার তথ্য / SMS</span>
-            </button>
-          )}
+      {/* Clean, Symmetrical Material 3 Bottom Action Dock */}
+      {(() => {
+        const visibleCount =
+          (onOpenDetail ? 1 : 0) +
+          1 +
+          (allowSlipPrint && onToggleQueue ? 1 : 0) +
+          (allowSlipPrint ? 1 : 0);
+        const gridColsClass =
+          visibleCount === 4
+            ? 'grid-cols-4'
+            : visibleCount === 3
+            ? 'grid-cols-3'
+            : visibleCount === 2
+            ? 'grid-cols-2'
+            : 'grid-cols-1';
 
-          <button
-            type="button"
-            onClick={() => onCopy(voter)}
-            className="m3-btn-outlined h-8 px-3 text-xs inline-flex items-center gap-1"
-            title="সম্পূর্ণ তথ্য কপি"
+        return (
+          <div
+            className={`mt-3.5 p-1.5 rounded-2xl bg-[var(--md-surface-container)]/85 border border-[var(--md-outline-variant)]/50 grid ${gridColsClass} gap-1.5`}
           >
-            <Copy className="w-3.5 h-3.5" />
-            <span>কপি</span>
-          </button>
-        </div>
-
-        {allowSlipPrint && (
-          <div className="flex items-center gap-1.5 ml-auto">
-            {onToggleQueue && (
+            {onOpenDetail && (
               <button
                 type="button"
-                onClick={() => onToggleQueue(voter)}
-                className={`h-8 px-3 rounded-full text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer active:scale-95 ${
-                  isQueued ? 'm3-tonal-container' : 'm3-btn-outlined'
-                }`}
-                title="একসাথে একাধিক ভোটার স্লিপ প্রিন্ট লিস্টে যোগ করুন"
+                onClick={() => onOpenDetail(voter, 'info')}
+                className="rounded-xl py-2 px-1.5 sm:px-2.5 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 bg-[var(--md-surface-container-lowest)] hover:bg-[var(--md-secondary-container)]/70 text-[var(--md-on-surface)] border border-[var(--md-outline-variant)]/45 shadow-2xs transition cursor-pointer active:scale-95"
+                title="ভোটার তথ্য পোস্টার কার্ড, PRINT, SMS ও SHARE"
               >
-                {isQueued ? (
-                  <>
-                    <Check className="w-3.5 h-3.5" />
-                    <span>যুক্ত</span>
-                  </>
-                ) : (
-                  <>
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>একসাথে</span>
-                  </>
-                )}
+                <FileText className="w-4 h-4 text-[var(--md-primary)] shrink-0" />
+                <span className="text-[11px] sm:text-xs font-extrabold leading-tight whitespace-nowrap">
+                  ভোটার তথ্য
+                </span>
               </button>
             )}
 
             <button
               type="button"
-              onClick={() => onPrint(voter)}
-              className="m3-btn-filled h-8 px-3.5 text-xs inline-flex items-center gap-1.5 shadow-2xs"
-              title="ভোটার স্লিপ তৈরি ও প্রিন্ট"
+              onClick={() => onCopy(voter)}
+              className="rounded-xl py-2 px-1.5 sm:px-2.5 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 bg-[var(--md-surface-container-lowest)] hover:bg-[var(--md-secondary-container)]/70 text-[var(--md-on-surface)] border border-[var(--md-outline-variant)]/45 shadow-2xs transition cursor-pointer active:scale-95"
+              title="সম্পূর্ণ ভোটার তথ্য কপি"
             >
-              <Printer className="w-3.5 h-3.5" />
-              <span>ভোটার স্লিপ</span>
+              <Copy className="w-4 h-4 text-[var(--md-on-surface-variant)] shrink-0" />
+              <span className="text-[11px] sm:text-xs font-extrabold leading-tight whitespace-nowrap">
+                কপি
+              </span>
             </button>
+
+            {allowSlipPrint && onToggleQueue && (
+              <button
+                type="button"
+                onClick={() => onToggleQueue(voter)}
+                className={`rounded-xl py-2 px-1.5 sm:px-2.5 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 border transition cursor-pointer active:scale-95 ${
+                  isQueued
+                    ? 'bg-emerald-600/15 text-emerald-800 border-emerald-500/50 shadow-2xs'
+                    : 'bg-[var(--md-surface-container-lowest)] hover:bg-[var(--md-secondary-container)]/70 text-[var(--md-on-surface)] border-[var(--md-outline-variant)]/45 shadow-2xs'
+                }`}
+                title="একসাথে একাধিক ভোটার স্লিপ প্রিন্ট লিস্টে যোগ করুন"
+              >
+                {isQueued ? (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="text-[11px] sm:text-xs font-extrabold leading-tight whitespace-nowrap">
+                      যুক্ত ✓
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span className="text-[11px] sm:text-xs font-extrabold leading-tight whitespace-nowrap">
+                      একসাথে
+                    </span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {allowSlipPrint && (
+              <button
+                type="button"
+                onClick={() => onPrint(voter)}
+                className="rounded-xl py-2 px-1.5 sm:px-2.5 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 bg-[var(--md-primary)] hover:opacity-95 text-[var(--md-on-primary)] shadow-xs transition cursor-pointer active:scale-95"
+                title="ভোটার স্লিপ তৈরি ও প্রিন্ট"
+              >
+                <Printer className="w-4 h-4 shrink-0" />
+                <span className="text-[11px] sm:text-xs font-extrabold leading-tight whitespace-nowrap">
+                  ভোটার স্লিপ
+                </span>
+              </button>
+            )}
           </div>
-        )}
-      </div>
+        );
+      })()}
     </article>
   );
 };

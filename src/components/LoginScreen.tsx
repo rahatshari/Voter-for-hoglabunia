@@ -156,11 +156,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setUnauthorizedDomain(null);
 
     try {
-      // Pre-check server/local block status if reachable
+      // Pre-check server/local block status if reachable (strict 1.5s timeout)
       try {
+        const ctrl = new AbortController();
+        const preTimer = setTimeout(() => ctrl.abort(), 1500);
         const checkRes = await fetch(
-          `/api/auth/check-status?email=${encodeURIComponent(cleanEmail)}`
-        );
+          `/api/auth/check-status?email=${encodeURIComponent(cleanEmail)}`,
+          { signal: ctrl.signal }
+        ).finally(() => clearTimeout(preTimer));
         const ct = checkRes.headers.get('content-type') || '';
         if (checkRes.ok && ct.includes('application/json')) {
           const checkJson = await checkRes.json();
@@ -201,7 +204,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         const sdkResult = await Promise.race([
           signInWithEmailAndPassword(auth, cleanEmail, cleanPassword),
           new Promise<typeof SDK_TIMEOUT>((resolve) =>
-            setTimeout(() => resolve(SDK_TIMEOUT), 7000)
+            setTimeout(() => resolve(SDK_TIMEOUT), 2500)
           ),
         ]);
 
@@ -222,14 +225,23 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         console.warn('Firebase SDK signIn fallback to REST:', sdkCode);
       }
 
+      const runBoundedCloudCheck = async (targetEmail: string) => {
+        const { checkCloudAccessForUser } = await import('../lib/cloudStore');
+        return Promise.race([
+          checkCloudAccessForUser(targetEmail),
+          new Promise<{ isBlocked: boolean; maintenanceBlocked: boolean; maintenanceMessage?: string }>((resolve) =>
+            setTimeout(() => resolve({ isBlocked: false, maintenanceBlocked: false }), 2200)
+          ),
+        ]);
+      };
+
       if (!sdkSucceeded) {
         const restVerified = await verifyPasswordViaFirebaseRest(cleanEmail, cleanPassword);
         loggedEmail = restVerified.email;
 
-        // Check cloud/server block status and register session when using REST fallback
+        // Check cloud/server block status with strict timeout when using REST fallback
         try {
-          const { checkCloudAccessForUser } = await import('../lib/cloudStore');
-          const cloudCheck = await checkCloudAccessForUser(loggedEmail);
+          const cloudCheck = await runBoundedCloudCheck(loggedEmail);
           if (cloudCheck.isBlocked) {
             safeLocalRemove('voter_device_session_id');
             setLoading(false);
@@ -253,14 +265,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         } catch {}
 
         safeLocalSet('voter_verified_auth_email', loggedEmail);
+        setLoading(false);
         onLoginSuccess(loggedEmail);
         return;
       }
 
-      // SDK succeeded! Verify cloud access (App.tsx onAuthStateChanged will handle full session registration)
+      // SDK succeeded! Verify cloud access with strict timeout
       try {
-        const { checkCloudAccessForUser } = await import('../lib/cloudStore');
-        const cloudCheck = await checkCloudAccessForUser(loggedEmail);
+        const cloudCheck = await runBoundedCloudCheck(loggedEmail);
         if (cloudCheck.isBlocked) {
           safeLocalRemove('voter_device_session_id');
           safeLocalRemove('voter_verified_auth_email');
@@ -288,6 +300,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       } catch {}
 
       safeLocalSet('voter_verified_auth_email', loggedEmail);
+      setLoading(false);
       onLoginSuccess(loggedEmail);
     } catch (error: any) {
       safeLocalRemove('voter_device_session_id');

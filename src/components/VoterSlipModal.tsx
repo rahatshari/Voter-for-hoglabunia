@@ -63,6 +63,7 @@ import {
 } from '../lib/bluetoothPrinter';
 import { convertToBengaliNumbers } from '../lib/bengaliUtils';
 import { useLockBodyScroll } from '../lib/useLockBodyScroll';
+import { ThermalPrintProgressModal, ThermalPrintStep } from './ThermalPrintProgressModal';
 
 interface VoterSlipModalProps {
   isOpen: boolean;
@@ -160,6 +161,10 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
   const [btStatusError, setBtStatusError] = useState<{ code?: string; message: string } | null>(
     null
   );
+  const [btModalOpen, setBtModalOpen] = useState(false);
+  const [btModalStep, setBtModalStep] = useState<ThermalPrintStep>('idle');
+  const [btModalStatus, setBtModalStatus] = useState('');
+  const [btRollPreviewUrl, setBtRollPreviewUrl] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   // Live WYSIWYG Thermal Canvas, Auto-Fit Stage & Metrics
@@ -644,7 +649,25 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
     setIsPrintingBt(true);
     setBtProgress(0);
     setBtStatusError(null);
+    setBtModalStep('ready');
+    setBtModalStatus('প্রিন্টারে সংযোগ করা হচ্ছে...');
+    setBtModalOpen(true);
+
     try {
+      // Pre-render vertical slip preview for the dark progress modal immediately
+      const previewCanvas = document.createElement('canvas');
+      const prevMetrics = await drawThermalSlipToCanvas(
+        previewCanvas,
+        votersToPrint[0],
+        candidate,
+        { pixelScale: 2, previewQuality: true }
+      );
+      const rotatedPreview = prepareCanvasForThermalPrinter(
+        previewCanvas,
+        prevMetrics.orientation
+      );
+      setBtRollPreviewUrl(rotatedPreview.toDataURL('image/png'));
+
       let printer = bluetoothDevice || getConnectedPrinter();
       if (!printer) {
         printer = await autoConnectBluetoothPrinter();
@@ -653,6 +676,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
         if (isAndroidNativeBluetooth()) {
           const listRes = refreshNativeBluetoothList();
           if (!listRes || !listRes.success) {
+            setBtModalOpen(false);
             setShowBtPicker(true);
             showNotice(`⚠️ ${listRes?.error || 'ব্লুটুথ প্রিন্টার পাওয়া যায়নি।'}`);
             return;
@@ -663,6 +687,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
               listRes.devices[0].name
             );
           } else {
+            setBtModalOpen(false);
             setShowBtPicker(true);
             showNotice('নিচের তালিকা থেকে আপনার ব্লুটুথ প্রিন্টারটি সিলেক্ট করুন।');
             return;
@@ -679,17 +704,26 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
 
       for (let i = 0; i < votersToPrint.length; i++) {
         const v = votersToPrint[i];
-        showNotice(
+        setBtModalStep('rendering');
+        setBtModalStatus(
           votersToPrint.length > 1
-            ? `"${printer.name}"-এ প্রিন্ট হচ্ছে (${convertToBengaliNumbers(i + 1)}/${convertToBengaliNumbers(votersToPrint.length)}): ${v.name}`
-            : `"${printer.name}"-এ পাঠানো হচ্ছে...`
+            ? `ছবি তৈরি হচ্ছে (${convertToBengaliNumbers(i + 1)}/${convertToBengaliNumbers(votersToPrint.length)}): ${v.name}`
+            : 'থার্মাল স্লিপ ছবি তৈরি হচ্ছে...'
         );
         const metrics = await drawThermalSlipToCanvas(workCanvas, v, candidate, {
           pixelScale: 1,
           previewQuality: false,
         });
         const rollReadyCanvas = prepareCanvasForThermalPrinter(workCanvas, metrics.orientation);
+        setBtRollPreviewUrl(rollReadyCanvas.toDataURL('image/png'));
         const escPosBytes = canvasToEscPosBytes(rollReadyCanvas, threshold);
+
+        setBtModalStep('printing');
+        setBtModalStatus(
+          votersToPrint.length > 1
+            ? `"${printer.name}"-এ প্রিন্ট হচ্ছে (${convertToBengaliNumbers(i + 1)}/${convertToBengaliNumbers(votersToPrint.length)})`
+            : `"${printer.name}"-এ প্রিন্ট হচ্ছে...`
+        );
 
         await sendEscPosToPrinter(printer, escPosBytes, (percent) => {
           const overall = Math.round(((i + percent / 100) / votersToPrint.length) * 100);
@@ -701,12 +735,18 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
         }
       }
 
+      setBtModalStep('done');
+      setBtModalStatus('প্রিন্ট সফল হয়েছে');
       setShowBtPicker(false);
       showNotice(
-        `🎉 থার্মাল প্রিন্টারে ${convertToBengaliNumbers(votersToPrint.length)}টি ভোটার স্লিপ সফলভাবে প্রিন্ট হয়েছে!`
+        `✅ প্রিন্ট সফল হয়েছে (${convertToBengaliNumbers(votersToPrint.length)}টি ভোটার স্লিপ)!`
       );
+      setTimeout(() => {
+        setBtModalOpen(false);
+      }, 950);
     } catch (err: any) {
       console.warn('Bluetooth print error:', err);
+      setBtModalOpen(false);
       if (err?.name !== 'NotFoundError') {
         const code = err instanceof BluetoothPrinterError ? err.code : 'PRINT_FAILED';
         const message = err?.message || 'প্রিন্টারটি অন করে আবার চেষ্টা করুন';
@@ -1131,19 +1171,44 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
         <div className="space-y-3">
           <div>
             <label className="block font-extrabold text-slate-700 mb-1">
-              স্লিপের ধরন (প্রার্থীসহ / শুধু ভোটারের তথ্য):
+              স্লিপের ধরন (ভিডিও ২-কলাম বক্স / ক্লাসিক / শুধু ভোটার তথ্য):
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
               <button
                 type="button"
-                onClick={() => updateCustomSettings({ voterOnlyMode: false })}
-                className={`py-2 px-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
-                  !customSettings.voterOnlyMode
+                onClick={() => {
+                  updateCustomSettings({
+                    voterOnlyMode: false,
+                    orientation: 'landscape',
+                    thermalSlipStyle: 'video_split',
+                  });
+                  showNotice('🎬 ভিডিও স্টাইল (২-কলাম বক্স) স্লিপ চালু হয়েছে!');
+                }}
+                className={`py-2 px-2 rounded-xl border font-extrabold cursor-pointer transition ${
+                  !customSettings.voterOnlyMode &&
+                  customSettings.orientation === 'landscape' &&
+                  customSettings.thermalSlipStyle !== 'classic'
                     ? 'bg-emerald-600 text-white border-emerald-600'
                     : 'bg-slate-50 text-slate-800 border-slate-200'
                 }`}
               >
-                🗳️ প্রার্থীসহ পূর্ণ স্লিপ
+                🎬 ভিডিও ২-কলাম স্লিপ
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  updateCustomSettings({
+                    voterOnlyMode: false,
+                    thermalSlipStyle: 'classic',
+                  })
+                }
+                className={`py-2 px-2 rounded-xl border font-extrabold cursor-pointer transition ${
+                  !customSettings.voterOnlyMode && customSettings.thermalSlipStyle === 'classic'
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-slate-50 text-slate-800 border-slate-200'
+                }`}
+              >
+                🗳️ ক্লাসিক স্লিপ
               </button>
               <button
                 type="button"
@@ -1154,13 +1219,13 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
                   });
                   showNotice('🪪 শুধু ভোটারের তথ্য (বড় ফুল-পেজ ল্যান্ডস্কেপ) চালু হয়েছে!');
                 }}
-                className={`py-2 px-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
+                className={`py-2 px-2 rounded-xl border font-extrabold cursor-pointer transition ${
                   customSettings.voterOnlyMode
                     ? 'bg-amber-600 text-white border-amber-600'
                     : 'bg-slate-50 text-slate-800 border-slate-200'
                 }`}
               >
-                🪪 শুধু ভোটার তথ্য (ফুল-পেজ বড়)
+                🪪 শুধু ভোটার তথ্য
               </button>
             </div>
           </div>
@@ -1219,7 +1284,15 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
                 <button
                   key={o.id}
                   type="button"
-                  onClick={() => updateCustomSettings({ orientation: o.id })}
+                  onClick={() =>
+                    updateCustomSettings({
+                      orientation: o.id,
+                      thermalSlipStyle:
+                        o.id === 'portrait'
+                          ? 'classic'
+                          : customSettings.thermalSlipStyle || 'video_split',
+                    })
+                  }
                   className={`py-2 px-2.5 rounded-xl border font-extrabold cursor-pointer transition ${
                     customSettings.orientation === o.id
                       ? 'bg-indigo-600 text-white border-indigo-600'
@@ -1568,7 +1641,30 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
               </div>
             </div>
             <div>
-              <label className="block text-[11px] font-bold text-slate-600">ফুটার বার্তা</label>
+              <label className="block text-[11px] font-bold text-slate-600">
+                সালাম / ভোটের আহ্বান লাইন (বাম কলামের উপরের লেখা)
+              </label>
+              <input
+                type="text"
+                value={candidate.greetingText || ''}
+                placeholder={`${candidate.candidateName || candidate.name} এর সালাম নিন, ${
+                  candidate.symbolCallout || `${candidate.symbolName} মার্কায় ভোট দিন`
+                }।`}
+                onChange={(e) => updateCandidateField({ greetingText: e.target.value })}
+                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600">নির্বাচনী স্লোগান</label>
+              <input
+                type="text"
+                value={candidate.sloganText || ''}
+                onChange={(e) => updateCandidateField({ sloganText: e.target.value })}
+                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600">ফুটার বার্তা (বক্সের নিচে)</label>
               <input
                 type="text"
                 value={candidate.footerCenterText || ''}
@@ -1694,19 +1790,47 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
                   <span>পেজ প্রিন্ট</span>
                 </button>
 
-                {/* Instant Candidate vs Voter-Only (Full-Page Large Landscape) Switcher */}
+                {/* Instant Video Split vs Classic vs Voter-Only Switcher */}
                 <div className="inline-flex rounded-xl bg-white border border-slate-200 p-0.5 text-[11px] sm:text-xs font-extrabold">
                   <button
                     type="button"
-                    onClick={() => updateCustomSettings({ voterOnlyMode: false })}
+                    onClick={() => {
+                      updateCustomSettings({
+                        voterOnlyMode: false,
+                        orientation: 'landscape',
+                        thermalSlipStyle: 'video_split',
+                      });
+                      showNotice('🎬 ভিডিও স্টাইল ২-কলাম ভোটার স্লিপ চালু হয়েছে!');
+                    }}
                     className={`px-2 py-0.5 sm:py-1 rounded-lg cursor-pointer transition ${
-                      !customSettings.voterOnlyMode
+                      !customSettings.voterOnlyMode &&
+                      customSettings.orientation === 'landscape' &&
+                      customSettings.thermalSlipStyle !== 'classic'
                         ? 'bg-emerald-700 text-white'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
-                    title="প্রার্থীর ছবি ও নামসহ পূর্ণ ভোটার স্লিপ"
+                    title="ইউটিউব ভিডিও স্টাইল ২-কলাম বক্স থার্মাল স্লিপ"
                   >
-                    🗳️ প্রার্থীসহ
+                    🎬 ভিডিও স্লিপ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateCustomSettings({
+                        voterOnlyMode: false,
+                        thermalSlipStyle: 'classic',
+                      })
+                    }
+                    className={`px-2 py-0.5 sm:py-1 rounded-lg cursor-pointer transition ${
+                      !customSettings.voterOnlyMode &&
+                      (customSettings.thermalSlipStyle === 'classic' ||
+                        customSettings.orientation === 'portrait')
+                        ? 'bg-indigo-700 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                    title="ক্লাসিক প্রার্থীসহ ভোটার স্লিপ"
+                  >
+                    🗳️ ক্লাসিক
                   </button>
                   <button
                     type="button"
@@ -1724,7 +1848,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
                     }`}
                     title="প্রার্থীর তথ্য ছাড়া শুধুমাত্র ভোটারের তথ্য বড় ফন্টে ফুল-পেজ ল্যান্ডস্কেপ প্রিন্ট"
                   >
-                    🪪 শুধু ভোটার তথ্য
+                    🪪 শুধু ভোটার
                   </button>
                 </div>
 
@@ -1772,7 +1896,12 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
                 <div className="inline-flex rounded-xl bg-white border border-slate-200 p-0.5 text-[11px] sm:text-xs font-extrabold">
                   <button
                     type="button"
-                    onClick={() => updateCustomSettings({ orientation: 'portrait' })}
+                    onClick={() =>
+                      updateCustomSettings({
+                        orientation: 'portrait',
+                        thermalSlipStyle: 'classic',
+                      })
+                    }
                     className={`px-2 py-0.5 sm:py-1 rounded-lg cursor-pointer transition ${
                       customSettings.orientation === 'portrait'
                         ? 'bg-slate-900 text-white'
@@ -1783,7 +1912,12 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => updateCustomSettings({ orientation: 'landscape' })}
+                    onClick={() =>
+                      updateCustomSettings({
+                        orientation: 'landscape',
+                        thermalSlipStyle: customSettings.thermalSlipStyle || 'video_split',
+                      })
+                    }
                     className={`px-2 py-0.5 sm:py-1 rounded-lg cursor-pointer transition ${
                       customSettings.orientation === 'landscape'
                         ? 'bg-slate-900 text-white'
@@ -2952,6 +3086,16 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
           </>
         )}
       </div>
+
+      {/* 3-Step Animated Dark Thermal Print Progress Modal (প্রস্তুত • ছবি তৈরি • প্রিন্ট) */}
+      <ThermalPrintProgressModal
+        isOpen={btModalOpen}
+        step={btModalStep}
+        statusText={btModalStatus}
+        progressPercent={btProgress}
+        slipPreviewDataUrl={btRollPreviewUrl}
+        onClose={() => setBtModalOpen(false)}
+      />
     </div>
   );
 };

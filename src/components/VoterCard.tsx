@@ -414,10 +414,10 @@ export const VoterCard: React.FC<VoterCardProps> = ({
               type="button"
               onClick={() => onOpenDetail(voter, 'info')}
               className="m3-btn-tonal h-8 px-3 text-xs inline-flex items-center gap-1.5"
-              title="বিস্তারিত, নোট, শেয়ার ও QR কোড"
+              title="ভোটার তথ্য পোস্টার কার্ড, PRINT, SMS, SHARE ও QR কোড"
             >
               <QrCode className="w-3.5 h-3.5" />
-              <span>বিস্তারিত / QR</span>
+              <span>ভোটার তথ্য / SMS</span>
             </button>
           )}
 

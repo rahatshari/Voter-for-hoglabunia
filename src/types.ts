@@ -230,9 +230,12 @@ export type SlipOrientation = 'portrait' | 'landscape';
 export type ThermalPaperWidthMm = 58 | 80;
 export type SlipBorderStyle = 'solid' | 'double' | 'dashed' | 'none';
 
+export type ThermalSlipLayoutStyle = 'video_split' | 'classic';
+
 export interface SlipCustomSettings {
   orientation?: SlipOrientation;
   paperWidthMm?: ThermalPaperWidthMm;
+  thermalSlipStyle?: ThermalSlipLayoutStyle;
   thermalColorMode?: 'bw' | 'color';
   voterOnlyMode?: boolean;
   headerFontScale?: number;
@@ -271,6 +274,7 @@ export interface CandidateProfile {
   postTitle?: string;
   religiousHeader: string;
   cardBadgeText?: string;
+  electionDateBadge?: string;
   electionTitle: string;
   constituencyText?: string;
   electionSubtitle: string;
@@ -281,6 +285,7 @@ export interface CandidateProfile {
   symbolName: string;
   symbolPhotoUrl: string;
   symbolCallout: string;
+  greetingText?: string;
   sloganText?: string;
   pollingCenter: string;
   voterArea: string;

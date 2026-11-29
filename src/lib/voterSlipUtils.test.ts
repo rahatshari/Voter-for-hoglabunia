@@ -189,7 +189,8 @@ test('Slip customSettings supports Portrait/Landscape orientation, border styles
   const voter = sampleFamilyVoters[0];
 
   const resolvedDefault = resolveSlipCustomSettings(baseCand);
-  assert.strictEqual(resolvedDefault.orientation, 'portrait');
+  assert.strictEqual(resolvedDefault.orientation, 'landscape');
+  assert.strictEqual(resolvedDefault.thermalSlipStyle, 'video_split');
   assert.strictEqual(resolvedDefault.paperWidthMm, 58);
   assert.strictEqual(getThermalDarknessThreshold('dark'), 178);
   assert.strictEqual(getThermalDarknessThreshold('light'), 118);
@@ -213,4 +214,29 @@ test('Slip customSettings supports Portrait/Landscape orientation, border styles
   const cssLandscape = getSlipCardStylesheet(customizedCand, 'single', false);
   assert.ok(cssLandscape.includes('border: 4px double #000'));
   assert.ok(cssLandscape.includes('row-reverse'));
+
+  // Legacy saved profiles without thermalSlipStyle auto-migrate to video_split landscape
+  const legacySavedCand = {
+    ...baseCand,
+    customSettings: {
+      orientation: 'portrait' as const,
+      paperWidthMm: 58 as const,
+    },
+  };
+  const migrated = resolveSlipCustomSettings(legacySavedCand);
+  assert.strictEqual(migrated.orientation, 'landscape');
+  assert.strictEqual(migrated.thermalSlipStyle, 'video_split');
+
+  // Explicit portrait + classic style is preserved
+  const explicitPortraitCand = {
+    ...baseCand,
+    customSettings: {
+      orientation: 'portrait' as const,
+      thermalSlipStyle: 'classic' as const,
+      paperWidthMm: 58 as const,
+    },
+  };
+  const preservedPortrait = resolveSlipCustomSettings(explicitPortraitCand);
+  assert.strictEqual(preservedPortrait.orientation, 'portrait');
+  assert.strictEqual(preservedPortrait.thermalSlipStyle, 'classic');
 });

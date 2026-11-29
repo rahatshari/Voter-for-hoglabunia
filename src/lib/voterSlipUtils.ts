@@ -23,6 +23,29 @@ export const ELECTION_SYMBOLS_GALLERY: ElectionSymbolPreset[] = [
     imageUrl: './symbol-horse.png',
   },
   {
+    id: 'paddy_sheaf',
+    name: 'ধানের শীষ',
+    callout: 'ধানের শীষে ভোট দিন',
+    imageUrl: svgSymbolDataUri(`
+      <g fill="none" stroke="#111" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M54 106 C56 80 62 54 78 22" stroke-width="4.2"/>
+        <path d="M46 106 C48 78 46 52 34 26" stroke-width="3.8"/>
+        <path d="M62 106 C66 84 76 62 96 42" stroke-width="3.8"/>
+        <ellipse cx="74" cy="26" rx="7" ry="3.5" transform="rotate(-35 74 26)" fill="#111"/>
+        <ellipse cx="66" cy="38" rx="7" ry="3.5" transform="rotate(-35 66 38)" fill="#111"/>
+        <ellipse cx="60" cy="52" rx="7" ry="3.5" transform="rotate(-30 60 52)" fill="#111"/>
+        <ellipse cx="82" cy="36" rx="7" ry="3.5" transform="rotate(-15 82 36)" fill="#111"/>
+        <ellipse cx="74" cy="50" rx="7" ry="3.5" transform="rotate(-15 74 50)" fill="#111"/>
+        <ellipse cx="38" cy="32" rx="7" ry="3.5" transform="rotate(30 38 32)" fill="#111"/>
+        <ellipse cx="44" cy="46" rx="7" ry="3.5" transform="rotate(25 44 46)" fill="#111"/>
+        <ellipse cx="32" cy="46" rx="7" ry="3.5" transform="rotate(42 32 46)" fill="#111"/>
+        <ellipse cx="90" cy="48" rx="7" ry="3.5" transform="rotate(-25 90 48)" fill="#111"/>
+        <ellipse cx="82" cy="62" rx="7" ry="3.5" transform="rotate(-22 82 62)" fill="#111"/>
+        <path d="M42 94 L68 94" stroke-width="4.5"/>
+      </g>
+    `),
+  },
+  {
     id: 'lock',
     name: 'তালা',
     callout: 'তালা মার্কায় ভোট দিন',

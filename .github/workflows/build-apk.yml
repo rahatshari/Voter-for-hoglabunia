@@ -25,18 +25,26 @@ jobs:
         run: |
           VERSION_CODE=$((100 + ${{ github.run_number }}))
           VERSION_NAME="1.0.${{ github.run_number }}"
+          RELEASE_TAG="v${VERSION_NAME}"
+          APK_FILE="Union-Voter-App-v${VERSION_NAME}.apk"
           REPO_OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           REPO_NAME="${{ github.event.repository.name }}"
+          APK_URL="https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/${APK_FILE}"
           echo "version_code=${VERSION_CODE}" >> $GITHUB_OUTPUT
           echo "version_name=${VERSION_NAME}" >> $GITHUB_OUTPUT
+          echo "release_tag=${RELEASE_TAG}" >> $GITHUB_OUTPUT
+          echo "apk_file=${APK_FILE}" >> $GITHUB_OUTPUT
+          echo "apk_url=${APK_URL}" >> $GITHUB_OUTPUT
           cat <<EOF > public/version.json
           {
             "appId": "union-voter-list-aistudio",
             "versionCode": ${VERSION_CODE},
             "versionName": "${VERSION_NAME}",
+            "releaseTag": "${RELEASE_TAG}",
+            "apkPublished": true,
             "repo": "${{ github.repository }}",
             "pagesVersionUrl": "https://${REPO_OWNER}.github.io/${REPO_NAME}/version.json",
-            "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/Union-Voter-App.apk",
+            "apkUrl": "${APK_URL}",
             "releaseNotes": "ভার্সন v${VERSION_NAME} (বিল্ড #${{ github.run_number }}) — স্বয়ংক্রিয়ভাবে গিটহাব পুশ থেকে আপডেটকৃত।"
           }
           EOF
@@ -123,21 +131,22 @@ jobs:
       - name: 🏷️ Publish APK to GitHub Releases Automatically on Push
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.version.outputs.version_name }}
+          tag_name: ${{ steps.version.outputs.release_tag }}
           name: "ইউনিয়ন ভোটার তালিকা APK v${{ steps.version.outputs.version_name }}"
           make_latest: true
           body: |
             <!-- APP_ID:union-voter-list-aistudio -->
+            <!-- VERSION_CODE:${{ steps.version.outputs.version_code }} -->
             ## 📱 ইউনিয়ন ভোটার তালিকা - Android APK (v${{ steps.version.outputs.version_name }})
             - **ভার্সন:** `v${{ steps.version.outputs.version_name }}` (Version Code: `${{ steps.version.outputs.version_code }}`)
             - **সিগনেচার:** স্থায়ী রিলিজ সিগনেচার (পূর্বের অ্যাপ আনইন্সটল না করেই সরাসরি আপডেট হবে)
 
             ### ⬇️ ডাউনলোড ও আপডেট করার নিয়ম:
-            1. নিচে থেকে **`Union-Voter-App.apk`** ডাউনলোড করুন (অথবা অ্যাপের ভেতরে থাকা **এখনই আপডেট করুন** নোটিফিকেশনে চাপ দিন)।
+            1. নিচে থেকে **`${{ steps.version.outputs.apk_file }}`** ডাউনলোড করুন (অথবা অ্যাপের ভেতরে থাকা **এখনই আপডেট করুন** নোটিফিকেশনে চাপ দিন)।
             2. মোবাইলে APK ফাইলটি ওপেন করে **Update / Install** বাটনে চাপ দিন।
           files: |
-            Union-Voter-App.apk
             Union-Voter-App-v${{ steps.version.outputs.version_name }}.apk
+            Union-Voter-App.apk
             public/version.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

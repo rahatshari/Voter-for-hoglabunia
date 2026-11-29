@@ -125,10 +125,58 @@ export function extractAppIdFromReleaseBody(body: string): string {
   return '';
 }
 
+export function extractVersionCodeFromReleaseBody(body: string): number {
+  const text = String(body || '');
+  const htmlCommentMatch = /<!--\s*VERSION_CODE\s*:\s*(\d+)\s*-->/i.exec(text);
+  if (htmlCommentMatch) {
+    const parsed = parseInt(htmlCommentMatch[1], 10);
+    if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+  }
+  const markdownMatch = /Version\s*Code\s*:\s*`?(\d+)`?/i.exec(text);
+  if (markdownMatch) {
+    const parsed = parseInt(markdownMatch[1], 10);
+    if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
 function stripAppIdMarkerFromNotes(body: string): string {
   return String(body || '')
     .replace(/<!--\s*APP_ID\s*:\s*[A-Za-z0-9._-]+\s*-->/gi, '')
+    .replace(/<!--\s*VERSION_CODE\s*:\s*\d+\s*-->/gi, '')
     .trim();
+}
+
+/**
+ * Returns true if apkUrl points to an immutable/specific release artifact rather than
+ * the mutable `/releases/latest/download/` redirect (which silently downloads an OLD APK
+ * whenever version.json drifts ahead of GitHub Releases).
+ */
+export function isVersionPinnedApkUrl(apkUrl: string, versionName = ''): boolean {
+  const cleanUrl = String(apkUrl || '').trim();
+  if (!cleanUrl) return false;
+  if (/\/releases\/latest\/download\//i.test(cleanUrl)) {
+    return false;
+  }
+  // If it's a GitHub release download URL, ensure it targets a specific tag (and matches versionName if given)
+  const ghTagMatch = /\/releases\/download\/([^/]+)\//i.exec(cleanUrl);
+  if (ghTagMatch && versionName) {
+    const urlTag = ghTagMatch[1].replace(/^v/i, '').trim().toLowerCase();
+    const expected = String(versionName).replace(/^v/i, '').trim().toLowerCase();
+    if (urlTag && expected && urlTag !== expected) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isValidFallbackVersionJson(remote: RemoteReleaseInfo | null): boolean {
+  if (!remote) return false;
+  if (remote.apkPublished === false) return false;
+  if (!remote.apkUrl || !isVersionPinnedApkUrl(remote.apkUrl, remote.versionName)) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -203,19 +251,36 @@ export function normalizeGitHubRelease(
   repoSlug = DEFAULT_REPO
 ): RemoteReleaseInfo | null {
   if (!release || typeof release !== 'object') return null;
+  if (release.draft === true || release.prerelease === true) return null;
   const tagName = String(release.tag_name || '').trim();
   if (!tagName) return null;
   const cleanVersionName = tagName.replace(/^v/i, '');
-  const remoteCode = parseVersionCodeFromTag(tagName);
-  const assets = Array.isArray(release.assets) ? release.assets : [];
-  const apkAsset =
-    assets.find((a: any) => String(a?.name || '').toLowerCase().endsWith('.apk')) || assets[0];
-  const cleanRepo = String(repoSlug || '').trim();
-  const apkUrl =
-    apkAsset?.browser_download_url ||
-    (cleanRepo ? `https://github.com/${cleanRepo}/releases/latest/download/Union-Voter-App.apk` : '');
-
   const rawBody = String(release.body || '');
+  const explicitBodyCode = extractVersionCodeFromReleaseBody(rawBody);
+  const remoteCode = explicitBodyCode || parseVersionCodeFromTag(tagName);
+
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const apkAssets = assets.filter(
+    (a: any) =>
+      String(a?.name || '')
+        .toLowerCase()
+        .endsWith('.apk') && typeof a?.browser_download_url === 'string' && a.browser_download_url.trim()
+  );
+  // Prefer the immutable version-named APK asset (e.g. Union-Voter-App-v1.0.29.apk) over generic Union-Voter-App.apk
+  const versionedApkAsset = apkAssets.find((a: any) =>
+    String(a?.name || '')
+      .toLowerCase()
+      .includes(cleanVersionName.toLowerCase())
+  );
+  const apkAsset = versionedApkAsset || apkAssets[0];
+
+  // Never fabricate a `/releases/latest/download/` fallback if the release has no published APK asset
+  if (!apkAsset || !apkAsset.browser_download_url) {
+    return null;
+  }
+
+  const cleanRepo = String(repoSlug || '').trim();
+  const apkUrl = String(apkAsset.browser_download_url).trim();
   const appId = extractAppIdFromReleaseBody(rawBody);
   const cleanedNotes = stripAppIdMarkerFromNotes(rawBody);
 
@@ -229,6 +294,8 @@ export function normalizeGitHubRelease(
     publishedAt: release.published_at ? String(release.published_at) : undefined,
     appId: appId || undefined,
     repo: cleanRepo || undefined,
+    releaseTag: tagName,
+    apkPublished: true,
   };
 }
 
@@ -242,19 +309,21 @@ export function normalizeVersionJson(
   if (!versionName && versionCode <= 0) return null;
   const resolvedRepo = String(data.repo || repoSlug || '').trim();
   const appId = String(data.appId || '').trim();
+  const apkUrl = String(data.apkUrl || '').trim();
+  const releaseTag = typeof data.releaseTag === 'string' ? data.releaseTag.trim() : undefined;
+  const apkPublished = typeof data.apkPublished === 'boolean' ? data.apkPublished : undefined;
+
   return {
     versionCode: versionCode || parseVersionCodeFromTag(versionName),
     versionName: versionName || `1.0.${Math.max(0, versionCode - 100)}`,
-    apkUrl:
-      String(data.apkUrl || '').trim() ||
-      (resolvedRepo
-        ? `https://github.com/${resolvedRepo}/releases/latest/download/Union-Voter-App.apk`
-        : ''),
+    apkUrl,
     releaseNotes:
       String(data.releaseNotes || '').trim() ||
       'অ্যাপের নতুন ভার্সন প্রকাশিত হয়েছে। নতুন ফিচার পেতে এখনই আপডেট করুন।',
     appId: appId || undefined,
     repo: resolvedRepo || undefined,
+    releaseTag: releaseTag || undefined,
+    apkPublished,
   };
 }
 
@@ -378,8 +447,9 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
 
   let detectedRemote: RemoteReleaseInfo | null = null;
   let anyNetworkSucceeded = false;
+  let githubAuthoritativeChecked = false;
 
-  // 1. Check THIS app's own GitHub Releases API and enforce strict appId match
+  // 1. Primary & authoritative source: THIS app's own GitHub Releases API (only published APKs)
   try {
     const ghRes = await fetch(`https://api.github.com/repos/${installed.repo}/releases/latest`, {
       headers: { Accept: 'application/vnd.github+json' },
@@ -389,26 +459,30 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
       anyNetworkSucceeded = true;
       const release = await ghRes.json();
       const parsed = normalizeGitHubRelease(release, installed.repo);
-      if (
-        parsed &&
-        isReleaseMatchingApp(parsed, installed.appId, installed.repo) &&
-        isRemoteVersionNewer(
-          parsed.versionCode,
-          parsed.versionName,
-          installed.versionCode,
-          installed.versionName
-        )
-      ) {
-        detectedRemote = parsed;
+      if (parsed && isReleaseMatchingApp(parsed, installed.appId, installed.repo)) {
+        // GitHub Releases returned a verified APK release for this app — treat it as authoritative
+        // so a drifted/stale GitHub Pages version.json can NEVER advertise a fake higher version!
+        githubAuthoritativeChecked = true;
+        if (
+          isRemoteVersionNewer(
+            parsed.versionCode,
+            parsed.versionName,
+            installed.versionCode,
+            installed.versionName
+          )
+        ) {
+          detectedRemote = parsed;
+        }
       }
     }
   } catch {
-    // fallback below
+    // fallback below only when GitHub Releases API could not be reached
   }
 
-  // 2. Fallback: check ONLY THIS app's own derived GitHub Pages version.json (never a hardcoded external repo)
+  // 2. Fallback ONLY when GitHub Releases API did not return an authoritative APK release (e.g. rate limit)
+  // AND strictly require a version-pinned APK URL (never unpinned /releases/latest/download/ redirects)
   const ownPagesUrl = installed.pagesVersionUrl || deriveGitHubPagesVersionUrl(installed.repo);
-  if (!detectedRemote && ownPagesUrl) {
+  if (!githubAuthoritativeChecked && !detectedRemote && ownPagesUrl) {
     try {
       const liveRes = await fetch(`${ownPagesUrl}?t=${Date.now()}`, {
         cache: 'no-store',
@@ -420,6 +494,7 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
         if (
           parsed &&
           isReleaseMatchingApp(parsed, installed.appId, installed.repo) &&
+          isValidFallbackVersionJson(parsed) &&
           isRemoteVersionNewer(
             parsed.versionCode,
             parsed.versionName,
@@ -433,6 +508,10 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
     } catch {
       // offline
     }
+  }
+
+  if (!detectedRemote && anyNetworkSucceeded) {
+    clearUpdateGraceRecord();
   }
 
   saveUpdatePrefs({ lastCheckedAt: checkedAt }, true);
@@ -587,9 +666,14 @@ export function loadPendingUpdateCache(
         publishedAt: parsed.publishedAt ? String(parsed.publishedAt) : undefined,
         appId: typeof parsed.appId === 'string' ? parsed.appId : undefined,
         repo: typeof parsed.repo === 'string' ? parsed.repo : undefined,
+        releaseTag: typeof parsed.releaseTag === 'string' ? parsed.releaseTag : undefined,
+        apkPublished: typeof parsed.apkPublished === 'boolean' ? parsed.apkPublished : undefined,
       };
-      // Automatically purge any legacy or cross-app cached update that doesn't belong to THIS app
-      if (!isReleaseMatchingApp(candidate, expectedAppId, expectedRepo)) {
+      // Automatically purge any legacy, cross-app, or unpinned `/releases/latest/download/` fake cached update
+      if (
+        !isReleaseMatchingApp(candidate, expectedAppId, expectedRepo) ||
+        !isVersionPinnedApkUrl(candidate.apkUrl, candidate.versionName)
+      ) {
         clearUpdateGraceRecord();
         return null;
       }

@@ -6,15 +6,19 @@ import {
   DEFAULT_REPO,
   DEFAULT_UPDATE_PREFS,
   MANDATORY_UPDATE_GRACE_MS,
+  checkForAppUpdates,
   clearUpdateGraceRecord,
   compareVersionStrings,
   deriveGitHubPagesVersionUrl,
   extractAppIdFromReleaseBody,
+  extractVersionCodeFromReleaseBody,
   formatBytesBengali,
   formatRemainingGraceBengali,
   getUpdateGraceStatus,
   isReleaseMatchingApp,
   isRemoteVersionNewer,
+  isValidFallbackVersionJson,
+  isVersionPinnedApkUrl,
   loadPendingUpdateCache,
   loadUpdateFirstSeen,
   loadUpdatePrefs,
@@ -297,4 +301,257 @@ test('formatRemainingGraceBengali and formatBytesBengali render clear Bengali la
   assert.equal(formatBytesBengali(0), '০ KB');
   assert.equal(formatBytesBengali(5 * 1024 * 1024), '৫.০ MB');
 });
+
+test('normalizeGitHubRelease prefers version-pinned APK asset, reads explicit VERSION_CODE, and rejects releases without APK', () => {
+  const gh = normalizeGitHubRelease(
+    {
+      tag_name: 'v1.0.29',
+      body: `<!-- APP_ID:${APP_UPDATE_ID} -->\n<!-- VERSION_CODE:129 -->\nReal APK release`,
+      assets: [
+        {
+          name: 'Union-Voter-App.apk',
+          browser_download_url: 'https://github.com/owner/app/releases/download/v1.0.29/Union-Voter-App.apk',
+        },
+        {
+          name: 'Union-Voter-App-v1.0.29.apk',
+          browser_download_url:
+            'https://github.com/owner/app/releases/download/v1.0.29/Union-Voter-App-v1.0.29.apk',
+        },
+      ],
+    },
+    'owner/app'
+  );
+  assert.ok(gh);
+  assert.equal(gh.versionCode, 129);
+  assert.equal(gh.versionName, '1.0.29');
+  assert.equal(
+    gh.apkUrl,
+    'https://github.com/owner/app/releases/download/v1.0.29/Union-Voter-App-v1.0.29.apk'
+  );
+  assert.equal(gh.releaseNotes, 'Real APK release');
+  assert.equal(extractVersionCodeFromReleaseBody('<!-- VERSION_CODE:205 -->'), 205);
+
+  // Release without any .apk asset must return null (never fabricate /releases/latest/download/)
+  const noApk = normalizeGitHubRelease(
+    {
+      tag_name: 'v1.0.30',
+      body: `<!-- APP_ID:${APP_UPDATE_ID} -->\nSource only`,
+      assets: [{ name: 'version.json', browser_download_url: 'https://gh.test/version.json' }],
+    },
+    'owner/app'
+  );
+  assert.equal(noApk, null);
+
+  // Draft release must return null
+  const draftRelease = normalizeGitHubRelease(
+    {
+      draft: true,
+      tag_name: 'v1.0.31',
+      body: `<!-- APP_ID:${APP_UPDATE_ID} -->`,
+      assets: [{ name: 'Union-Voter-App-v1.0.31.apk', browser_download_url: 'https://gh.test/v31.apk' }],
+    },
+    'owner/app'
+  );
+  assert.equal(draftRelease, null);
+});
+
+test('isVersionPinnedApkUrl and isValidFallbackVersionJson reject mutable /releases/latest/download/ fake versions', () => {
+  assert.equal(
+    isVersionPinnedApkUrl(
+      'https://github.com/owner/app/releases/latest/download/Union-Voter-App.apk',
+      '1.0.45'
+    ),
+    false
+  );
+  assert.equal(
+    isVersionPinnedApkUrl(
+      'https://github.com/owner/app/releases/download/v1.0.28/Union-Voter-App-v1.0.28.apk',
+      '1.0.45'
+    ),
+    false
+  );
+  assert.equal(
+    isVersionPinnedApkUrl(
+      'https://github.com/owner/app/releases/download/v1.0.29/Union-Voter-App-v1.0.29.apk',
+      '1.0.29'
+    ),
+    true
+  );
+
+  // Unpinned fake deploy.yml version.json must be rejected
+  assert.equal(
+    isValidFallbackVersionJson({
+      versionCode: 145,
+      versionName: '1.0.45',
+      apkUrl: 'https://github.com/owner/app/releases/latest/download/Union-Voter-App.apk',
+      releaseNotes: 'Fake pages version',
+      appId: APP_UPDATE_ID,
+      repo: 'owner/app',
+    }),
+    false
+  );
+
+  // Pending update cache must automatically purge stale unpinned /releases/latest/download/ entries
+  savePendingUpdateCache({
+    versionCode: 145,
+    versionName: '1.0.45',
+    apkUrl: 'https://github.com/owner/app/releases/latest/download/Union-Voter-App.apk',
+    releaseNotes: 'Stale fake cached update',
+    appId: APP_UPDATE_ID,
+    repo: 'owner/app',
+  });
+  assert.equal(loadPendingUpdateCache(APP_UPDATE_ID, 'owner/app'), null);
+});
+
+test('checkForAppUpdates never shows fake GitHub Pages version when GitHub Releases confirms already up to date', async () => {
+  const originalFetch = globalThis.fetch;
+  let pagesFetchCalled = false;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.startsWith('./version.json')) {
+      return new Response(
+        JSON.stringify({
+          appId: APP_UPDATE_ID,
+          versionCode: 128,
+          versionName: '1.0.28',
+          repo: 'owner/voter-apps',
+          pagesVersionUrl: 'https://owner.github.io/voter-apps/version.json',
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('api.github.com/repos/owner/voter-apps/releases/latest')) {
+      return new Response(
+        JSON.stringify({
+          tag_name: 'v1.0.28',
+          body: `<!-- APP_ID:${APP_UPDATE_ID} -->\n<!-- VERSION_CODE:128 -->\nReal latest APK`,
+          assets: [
+            {
+              name: 'Union-Voter-App-v1.0.28.apk',
+              browser_download_url:
+                'https://github.com/owner/voter-apps/releases/download/v1.0.28/Union-Voter-App-v1.0.28.apk',
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('owner.github.io/voter-apps/version.json')) {
+      pagesFetchCalled = true;
+      return new Response(
+        JSON.stringify({
+          appId: APP_UPDATE_ID,
+          versionCode: 145,
+          versionName: '1.0.45',
+          repo: 'owner/voter-apps',
+          apkUrl: 'https://github.com/owner/voter-apps/releases/latest/download/Union-Voter-App.apk',
+          releaseNotes: 'Fake higher version from deploy.yml',
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await checkForAppUpdates();
+    assert.equal(res.installedCode, 128);
+    assert.equal(res.installedName, '1.0.28');
+    assert.equal(res.updateInfo, null);
+    assert.equal(res.networkFailed, false);
+    assert.equal(pagesFetchCalled, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('checkForAppUpdates falls back safely when GitHub API is rate-limited: rejects unpinned fake version, accepts pinned real version', async () => {
+  const originalFetch = globalThis.fetch;
+
+  // Case A: GitHub API 403 + Pages has fake unpinned /releases/latest/download/ version -> rejected!
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.startsWith('./version.json')) {
+      return new Response(
+        JSON.stringify({
+          appId: APP_UPDATE_ID,
+          versionCode: 128,
+          versionName: '1.0.28',
+          repo: 'owner/voter-apps',
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('api.github.com')) {
+      return new Response('rate limited', { status: 403 });
+    }
+    if (url.includes('owner.github.io/voter-apps/version.json')) {
+      return new Response(
+        JSON.stringify({
+          appId: APP_UPDATE_ID,
+          versionCode: 145,
+          versionName: '1.0.45',
+          repo: 'owner/voter-apps',
+          apkUrl: 'https://github.com/owner/voter-apps/releases/latest/download/Union-Voter-App.apk',
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const resFake = await checkForAppUpdates();
+    assert.equal(resFake.updateInfo, null);
+
+    // Case B: GitHub API 403 + Pages has real tag-pinned v1.0.29 synced from release -> accepted!
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('./version.json')) {
+        return new Response(
+          JSON.stringify({
+            appId: APP_UPDATE_ID,
+            versionCode: 128,
+            versionName: '1.0.28',
+            repo: 'owner/voter-apps',
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('api.github.com')) {
+        return new Response('rate limited', { status: 403 });
+      }
+      if (url.includes('owner.github.io/voter-apps/version.json')) {
+        return new Response(
+          JSON.stringify({
+            appId: APP_UPDATE_ID,
+            versionCode: 129,
+            versionName: '1.0.29',
+            releaseTag: 'v1.0.29',
+            apkPublished: true,
+            repo: 'owner/voter-apps',
+            apkUrl:
+              'https://github.com/owner/voter-apps/releases/download/v1.0.29/Union-Voter-App-v1.0.29.apk',
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('', { status: 404 });
+    }) as typeof fetch;
+
+    const resReal = await checkForAppUpdates();
+    assert.ok(resReal.updateInfo);
+    assert.equal(resReal.updateInfo.versionCode, 129);
+    assert.equal(resReal.updateInfo.versionName, '1.0.29');
+    assert.equal(
+      resReal.updateInfo.apkUrl,
+      'https://github.com/owner/voter-apps/releases/download/v1.0.29/Union-Voter-App-v1.0.29.apk'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearUpdateGraceRecord();
+  }
+});
+
 

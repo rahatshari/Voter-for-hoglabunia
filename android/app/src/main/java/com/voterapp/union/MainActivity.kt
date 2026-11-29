@@ -170,6 +170,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         loadTargetUrl()
+        cleanupStaleDownloadedApksAsync()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1039,10 +1040,100 @@ class MainActivity : AppCompatActivity() {
         return File(dir, "Union-Voter-App-v$safeVer.apk")
     }
 
+    /**
+     * Inspect an APK file on disk via Android PackageManager to read its REAL applicationId, versionCode, and versionName.
+     * Prevents installing corrupt files, wrong apps, or an older/already-installed APK disguised under a newer filename.
+     */
+    private fun getApkArchiveInfo(apkFile: File): Pair<Long, String>? {
+        return try {
+            if (!apkFile.exists() || apkFile.length() < 100_000L) return null
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(0L)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            } ?: return null
+
+            if (info.packageName != packageName) {
+                Log.w("VoterApp", "APK archive package mismatch: ${info.packageName} != $packageName")
+                return null
+            }
+
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            val verName = info.versionName ?: ""
+            Pair(code, verName)
+        } catch (e: Exception) {
+            Log.w("VoterApp", "getApkArchiveInfo failed for ${apkFile.name}", e)
+            null
+        }
+    }
+
+    /**
+     * Delete any previously downloaded APK files that are corrupt or <= the currently installed version.
+     */
+    fun cleanupStaleDownloadedApks() {
+        try {
+            val dir: File = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+            if (!dir.exists()) return
+            val installedCode = getInstalledVersionCode()
+            val files = dir.listFiles() ?: return
+            for (file in files) {
+                val name = file.name
+                if (!name.startsWith("Union-Voter-App-")) continue
+                if (name.endsWith(".part")) {
+                    if (dlStatus != "downloading") {
+                        try { file.delete() } catch (ignored: Exception) {}
+                    }
+                    continue
+                }
+                if (name.endsWith(".apk")) {
+                    val archiveInfo = getApkArchiveInfo(file)
+                    if (archiveInfo == null || archiveInfo.first <= installedCode) {
+                        Log.d("VoterApp", "Cleaning up stale/old APK: ${file.name}")
+                        try { file.delete() } catch (ignored: Exception) {}
+                        if (pendingApkFile?.absolutePath == file.absolutePath) {
+                            pendingApkFile = null
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("VoterApp", "cleanupStaleDownloadedApks error", e)
+        }
+    }
+
+    private fun cleanupStaleDownloadedApksAsync() {
+        Thread { cleanupStaleDownloadedApks() }.start()
+    }
+
     private fun hasExistingApkForVersion(versionName: String): Boolean {
         return try {
             val file = resolveApkFileForVersion(versionName)
-            file.exists() && file.length() > 100_000L
+            if (!file.exists() || file.length() <= 100_000L) return false
+            val archiveInfo = getApkArchiveInfo(file)
+            val installedCode = getInstalledVersionCode()
+            if (archiveInfo == null || archiveInfo.first <= installedCode) {
+                try { file.delete() } catch (ignored: Exception) {}
+                return false
+            }
+            val expectedClean = versionName.removePrefix("v").trim()
+            if (expectedClean.isNotBlank() && expectedClean != "latest" && archiveInfo.second.isNotBlank()) {
+                val actualClean = archiveInfo.second.removePrefix("v").trim()
+                if (actualClean != expectedClean) {
+                    Log.w("VoterApp", "Cached APK version mismatch: file=${actualClean}, expected=${expectedClean}. Deleting stale file.")
+                    try { file.delete() } catch (ignored: Exception) {}
+                    return false
+                }
+            }
+            true
         } catch (e: Exception) {
             false
         }
@@ -1059,6 +1150,7 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Built-in In-App APK Download Manager using HttpURLConnection (follows GitHub CDN redirects cleanly)
+     * Verifies the downloaded APK's actual Android versionCode before prompting install so an old APK can never be installed.
      */
     fun downloadApkAndPromptInstall(apkUrl: String, versionName: String) {
         if (dlStatus == "downloading" && activeDownloadThread?.isAlive == true) {
@@ -1068,7 +1160,7 @@ class MainActivity : AppCompatActivity() {
 
         val targetFile = resolveApkFileForVersion(versionName)
         val tempFile = File(targetFile.parentFile, "${targetFile.name}.part")
-        pendingApkFile = targetFile
+        pendingApkFile = null
 
         activeDownloadCancelled.set(false)
         dlStatus = "downloading"
@@ -1088,6 +1180,7 @@ class MainActivity : AppCompatActivity() {
             var output: FileOutputStream? = null
             try {
                 if (tempFile.exists()) tempFile.delete()
+                if (targetFile.exists()) targetFile.delete()
 
                 var currentUrl = URL(apkUrl)
                 var redirects = 0
@@ -1095,8 +1188,11 @@ class MainActivity : AppCompatActivity() {
                 while (true) {
                     conn = (currentUrl.openConnection() as HttpURLConnection).apply {
                         instanceFollowRedirects = false
+                        useCaches = false
                         connectTimeout = 20000
                         readTimeout = 30000
+                        setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
+                        setRequestProperty("Pragma", "no-cache")
                         setRequestProperty("User-Agent", "VoterAppAndroid/${getInstalledVersionName()}")
                         setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
                     }
@@ -1175,6 +1271,23 @@ class MainActivity : AppCompatActivity() {
                     dlSpeedBps = 0L
                     emitDownloadProgressToWeb()
                     return@Thread
+                }
+
+                // Verify the downloaded APK's real package & versionCode BEFORE installing
+                val archiveInfo = getApkArchiveInfo(tempFile)
+                val installedCode = getInstalledVersionCode()
+                val installedName = getInstalledVersionName()
+                if (archiveInfo == null) {
+                    if (tempFile.exists()) tempFile.delete()
+                    throw Exception("ডাউনলোড করা APK ফাইলটি অসম্পূর্ণ বা সঠিক নয়। পুনরায় চেষ্টা করুন।")
+                }
+                if (archiveInfo.first <= installedCode) {
+                    if (tempFile.exists()) tempFile.delete()
+                    if (targetFile.exists()) targetFile.delete()
+                    val downloadedVerLabel = archiveInfo.second.ifBlank { archiveInfo.first.toString() }
+                    throw Exception(
+                        "সার্ভারে এখনো নতুন APK তৈরি হয়নি (ডাউনলোড ফাইল: v$downloadedVerLabel, বর্তমান: v$installedName)।"
+                    )
                 }
 
                 if (targetFile.exists()) targetFile.delete()
@@ -1417,18 +1530,19 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun installDownloadedApk(versionName: String): Boolean {
+            if (!hasExistingApkForVersion(versionName)) {
+                return false
+            }
             val target = resolveApkFileForVersion(versionName)
-            val fallback = pendingApkFile
-            val fileToInstall = when {
-                target.exists() && target.length() > 100_000L -> target
-                fallback != null && fallback.exists() && fallback.length() > 100_000L -> fallback
-                else -> null
-            } ?: return false
-
             runOnUiThread {
-                this@MainActivity.installDownloadedApk(fileToInstall)
+                this@MainActivity.installDownloadedApk(target)
             }
             return true
+        }
+
+        @JavascriptInterface
+        fun cleanupStaleApks() {
+            cleanupStaleDownloadedApksAsync()
         }
 
         @JavascriptInterface

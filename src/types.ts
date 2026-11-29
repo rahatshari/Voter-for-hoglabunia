@@ -136,6 +136,8 @@ export interface RemoteReleaseInfo {
   publishedAt?: string;
   appId?: string;
   repo?: string;
+  releaseTag?: string;
+  apkPublished?: boolean;
 }
 
 export interface AppUpdatePreferences {

@@ -3,6 +3,9 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: ["main", "master"]
+  workflow_run:
+    workflows: ["Build & Release Signed Android APK (Auto-Version)"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -16,6 +19,7 @@ concurrency:
 
 jobs:
   build-and-deploy:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -24,28 +28,115 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Update Version Metadata
-        run: |
-          VERSION_CODE=$((100 + ${{ github.run_number }}))
-          VERSION_NAME="1.0.${{ github.run_number }}"
-          REPO_OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          REPO_NAME="${{ github.event.repository.name }}"
-          cat <<EOF > public/version.json
-          {
-            "appId": "union-voter-list-aistudio",
-            "versionCode": ${VERSION_CODE},
-            "versionName": "${VERSION_NAME}",
-            "repo": "${{ github.repository }}",
-            "pagesVersionUrl": "https://${REPO_OWNER}.github.io/${REPO_NAME}/version.json",
-            "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/Union-Voter-App.apk",
-            "releaseNotes": "ভার্সন v${VERSION_NAME} (বিল্ড #${{ github.run_number }}) — স্বয়ংক্রিয়ভাবে গিটহাব পুশ থেকে আপডেটকৃত।"
-          }
-          EOF
-
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Sync Real Latest APK Version Metadata (Never Fabricate Fake Version)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          node - <<'NODE'
+          const fs = require('fs');
+
+          async function syncVersionMetadata() {
+            const repo = process.env.GITHUB_REPO || '';
+            const owner = (process.env.REPO_OWNER || '').toLowerCase();
+            const repoName = process.env.REPO_NAME || '';
+            const token = process.env.GITHUB_TOKEN || '';
+            const pagesUrl = owner && repoName ? `https://${owner}.github.io/${repoName}/version.json` : '';
+            const headers = {
+              Accept: 'application/vnd.github+json',
+              'User-Agent': 'voter-app-pages-sync',
+            };
+            if (token) headers.Authorization = `Bearer ${token}`;
+
+            let metadata = {
+              appId: 'union-voter-list-aistudio',
+              versionCode: 100,
+              versionName: '1.0.0',
+              releaseTag: '',
+              apkPublished: false,
+              repo,
+              pagesVersionUrl: pagesUrl,
+              apkUrl: '',
+              releaseNotes: 'অ্যাপের সর্বশেষ ওয়েব ভার্সন।',
+            };
+
+            try {
+              const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers });
+              if (res.ok) {
+                const release = await res.json();
+                const assets = Array.isArray(release.assets) ? release.assets : [];
+                const tagName = String(release.tag_name || '').trim();
+                const cleanVer = tagName.replace(/^v/i, '');
+
+                // Prefer the exact version-pinned APK asset
+                const versionedApk = assets.find((a) => {
+                  const n = String(a?.name || '').toLowerCase();
+                  return n.endsWith('.apk') && cleanVer && n.includes(cleanVer.toLowerCase());
+                });
+                const anyApk = versionedApk || assets.find((a) => String(a?.name || '').toLowerCase().endsWith('.apk'));
+
+                // If release also includes version.json written by build-apk.yml, read it first
+                const versionAsset = assets.find((a) => String(a?.name || '').toLowerCase() === 'version.json');
+                let releaseJson = null;
+                if (versionAsset && versionAsset.browser_download_url) {
+                  try {
+                    const vRes = await fetch(versionAsset.browser_download_url, { headers: { 'User-Agent': 'voter-app-pages-sync' } });
+                    if (vRes.ok) releaseJson = await vRes.json();
+                  } catch {}
+                }
+
+                if (anyApk && anyApk.browser_download_url && cleanVer) {
+                  const body = String(release.body || '');
+                  const bodyCodeMatch = /<!--\s*VERSION_CODE\s*:\s*(\d+)\s*-->/i.exec(body);
+                  const parts = cleanVer.split('.').map((n) => parseInt(n.replace(/\D/g, ''), 10) || 0);
+                  const parsedCode =
+                    parts.length >= 3 && parts[0] === 1 && parts[1] === 0
+                      ? 100 + parts[2]
+                      : parts.length >= 3
+                      ? parts[0] * 10000 + parts[1] * 100 + parts[2]
+                      : 100;
+
+                  const resolvedCode = Number(releaseJson?.versionCode || (bodyCodeMatch ? bodyCodeMatch[1] : 0) || parsedCode);
+                  const resolvedName = String(releaseJson?.versionName || cleanVer).replace(/^v/i, '');
+                  const resolvedNotes = String(releaseJson?.releaseNotes || body)
+                    .replace(/<!--\s*(APP_ID|VERSION_CODE)\s*:[^>]+-->/gi, '')
+                    .trim();
+
+                  metadata = {
+                    appId: String(releaseJson?.appId || 'union-voter-list-aistudio'),
+                    versionCode: resolvedCode,
+                    versionName: resolvedName,
+                    releaseTag: tagName,
+                    apkPublished: true,
+                    repo,
+                    pagesVersionUrl: pagesUrl,
+                    apkUrl: anyApk.browser_download_url,
+                    releaseNotes: resolvedNotes || `ভার্সন v${resolvedName} প্রকাশিত হয়েছে।`,
+                  };
+                  console.log(`Synced real APK release metadata: v${resolvedName} (code ${resolvedCode})`);
+                } else {
+                  console.log('Latest GitHub Release has no APK asset yet; keeping safe baseline metadata.');
+                }
+              } else {
+                console.log(`No published GitHub Release found yet (HTTP ${res.status}); keeping safe baseline metadata.`);
+              }
+            } catch (err) {
+              console.warn('Could not query latest release; keeping safe baseline metadata:', err.message);
+            }
+
+            fs.writeFileSync('public/version.json', JSON.stringify(metadata, null, 2) + '\n', 'utf8');
+            console.log(fs.readFileSync('public/version.json', 'utf8'));
+          }
+
+          syncVersionMetadata();
+          NODE
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund

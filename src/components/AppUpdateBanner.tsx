@@ -89,6 +89,9 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
       const native = getAndroidNativeBridge();
       if (native) {
         try {
+          if (typeof native.cleanupStaleApks === 'function') {
+            native.cleanupStaleApks();
+          }
           if (typeof native.canInstallPackages === 'function') {
             setCanInstallPkgs(Boolean(native.canInstallPackages()));
           }
@@ -96,7 +99,13 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
             const raw = native.getApkDownloadState();
             if (raw) {
               const parsed = JSON.parse(raw);
-              if (parsed && parsed.status && parsed.status !== 'idle') {
+              if (
+                parsed &&
+                parsed.status &&
+                parsed.status !== 'idle' &&
+                parsed.versionName &&
+                isRemoteVersionNewer(0, String(parsed.versionName), info.versionCode, info.versionName)
+              ) {
                 setDownloadState((prev) => ({ ...prev, ...parsed }));
               }
             }
@@ -142,6 +151,17 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
   // Sync whether downloaded APK already exists on device when updateInfo changes
   useEffect(() => {
     if (!updateInfo) return;
+    setDownloadState((prev) => {
+      if (
+        prev.status !== 'downloading' &&
+        prev.versionName &&
+        prev.versionName !== updateInfo.versionName
+      ) {
+        return createInitialDownloadState(updateInfo.versionName, updateInfo.apkUrl);
+      }
+      return prev;
+    });
+
     const native = getAndroidNativeBridge();
     if (native && typeof native.hasDownloadedApk === 'function') {
       try {
@@ -215,17 +235,25 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
             triggerUpdateNotifications(res.updateInfo, latestPrefs);
           }
         } else if (!res.networkFailed) {
-          // Online check confirmed no newer release exists -> clear any old grace records
+          // Online check confirmed no newer release exists -> ALWAYS clear stale update/grace/download state
           clearUpdateGraceRecord();
-          if (manual) {
-            setUpdateInfo(null);
-            if (typeof window !== 'undefined') {
-              window.dispatchEvent(
-                new CustomEvent('voter_update_availability', {
-                  detail: { hasUpdate: false, versionName: res.installedName },
-                })
-              );
-            }
+          setUpdateInfo(null);
+          setUpdateStatusText(null);
+          setDownloadState((prev) =>
+            prev.status === 'downloading' ? prev : createInitialDownloadState()
+          );
+          const native = getAndroidNativeBridge();
+          if (native && typeof native.cleanupStaleApks === 'function') {
+            try {
+              native.cleanupStaleApks();
+            } catch {}
+          }
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('voter_update_availability', {
+                detail: { hasUpdate: false, versionName: res.installedName },
+              })
+            );
           }
         }
       } finally {
@@ -356,7 +384,10 @@ export const AppUpdateBanner: React.FC<AppUpdateBannerProps> = ({
     });
 
     try {
-      const response = await fetch(updateInfo.apkUrl, { signal: controller.signal });
+      const response = await fetch(updateInfo.apkUrl, {
+        signal: controller.signal,
+        cache: 'no-store',
+      });
       if (!response.ok || !response.body) {
         throw new Error(`HTTP ${response.status}`);
       }

@@ -95,10 +95,10 @@ export const AnalyticsScreen: React.FC<AnalyticsScreenProps> = ({
       const isMig = v._isMigrated !== undefined ? v._isMigrated : isMigrated(v);
       if (isMig) {
         migratedCount++;
-      } else {
-        activeCount++;
+        return;
       }
 
+      activeCount++;
       const gender = (v._gender || v.gender || 'পুরুষ').trim();
       if (gender === 'মহিলা') {
         females++;

@@ -122,7 +122,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <span className="text-xl sm:text-2xl font-black text-indigo-900">
             {convertToBengaliNumbers(grandTotalActive)}
           </span>
-          <span className="text-[10px] text-slate-400 font-medium block mt-0.5">অরিজিনাল ভোটার</span>
+          <span className="text-[10px] text-slate-400 font-medium block mt-0.5">
+            কর্তিত/মাইগ্রেট: {convertToBengaliNumbers(grandTotalMigrated)} জন
+          </span>
         </div>
 
         <div className="bg-white p-3.5 rounded-2xl border border-slate-200/90 shadow-xs">
@@ -130,7 +132,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <span className="text-xl sm:text-2xl font-black text-blue-600">
             {convertToBengaliNumbers(totalMales)}
           </span>
-          <span className="text-[10px] text-slate-400 font-medium block mt-0.5">মোট পুরুষ</span>
+          <span className="text-[10px] text-slate-400 font-medium block mt-0.5">সক্রিয় পুরুষ</span>
         </div>
 
         <div className="bg-white p-3.5 rounded-2xl border border-slate-200/90 shadow-xs">
@@ -138,7 +140,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <span className="text-xl sm:text-2xl font-black text-rose-600">
             {convertToBengaliNumbers(totalFemales)}
           </span>
-          <span className="text-[10px] text-slate-400 font-medium block mt-0.5">মোট মহিলা</span>
+          <span className="text-[10px] text-slate-400 font-medium block mt-0.5">সক্রিয় মহিলা</span>
         </div>
 
         <div className="bg-white p-3.5 rounded-2xl border border-slate-200/90 shadow-xs">
@@ -169,15 +171,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
             {villageNames.map((village) => {
               const voters = villagesData[village] || [];
-              const activeCount = voters.filter((v) =>
-                v._isMigrated !== undefined ? !v._isMigrated : !isMigrated(v)
-              ).length;
-              const malesCount = voters.filter(
-                (v) => (v._gender || v.gender) === 'পুরুষ'
-              ).length;
-              const femalesCount = voters.filter(
-                (v) => (v._gender || v.gender) === 'মহিলা'
-              ).length;
+              let activeCount = 0;
+              let migratedCount = 0;
+              let malesCount = 0;
+              let femalesCount = 0;
+              voters.forEach((v) => {
+                const isMig = v._isMigrated !== undefined ? v._isMigrated : isMigrated(v);
+                if (isMig) {
+                  migratedCount++;
+                } else {
+                  activeCount++;
+                  const g = v._gender || v.gender;
+                  if (g === 'পুরুষ') malesCount++;
+                  else if (g === 'মহিলা') femalesCount++;
+                }
+              });
 
               return (
                 <button
@@ -202,6 +210,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                         <span className="flex items-center gap-0.5 text-rose-600 font-semibold">
                           <span>👩</span> {convertToBengaliNumbers(femalesCount)}
                         </span>
+                        {migratedCount > 0 && (
+                          <>
+                            <span>•</span>
+                            <span className="text-amber-700 font-semibold">
+                              কর্তিত {convertToBengaliNumbers(migratedCount)}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>

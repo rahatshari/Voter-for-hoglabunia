@@ -243,12 +243,13 @@ export const App: React.FC = () => {
       'pathamara',
       'cotobadura',
       'village_3',
-      'village_4',
-      'village_5',
-      'village_6',
-      'village_7',
-      'village_8',
-      'village_9',
+      'sankibhanga',
+      'hoglabuniya',
+      'borobadura',
+      'charhoglabuniya',
+      'godara',
+      'guabariya',
+      'kalikabari',
     ];
 
     try {

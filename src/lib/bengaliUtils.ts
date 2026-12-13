@@ -66,12 +66,25 @@ export function isMigrated(voter: Voter): boolean {
   if (!voter) return false;
   if (voter._isMigrated !== undefined) return voter._isMigrated;
 
-  const name = String(voter.name || '').toLowerCase();
+  const name = String(voter.name || '').trim().toLowerCase();
   if (
     name.includes('মাইগ্রেট') ||
     name.includes('মাইগ্রেটেড') ||
     name.includes('কর্তন') ||
-    name.includes('কর্তিত')
+    name.includes('কর্তিত') ||
+    name.includes('ক্রস') ||
+    /^[×✕✖✗✘x*]+$/i.test(name)
+  ) {
+    return true;
+  }
+
+  const remarks = String(voter.remarks || '').toLowerCase();
+  if (
+    remarks.includes('মাইগ্রেট') ||
+    remarks.includes('মাইগ্রেটেড') ||
+    remarks.includes('কর্তন') ||
+    remarks.includes('কর্তিত') ||
+    remarks.includes('ক্রস')
   ) {
     return true;
   }
@@ -81,7 +94,7 @@ export function isMigrated(voter: Voter): boolean {
     (voter.fatherName || '') + ' ' +
     (voter.address || '') + ' ' +
     (voter.profession || '') + ' ' +
-    (voter.remarks || '')
+    remarks
   ).toLowerCase();
 
   return (

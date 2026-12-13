@@ -223,12 +223,16 @@ function loadVillagesData() {
     if (!fs.existsSync(dirPath) || !fs.statSync(dirPath).isDirectory()) return;
 
     let villageName = defaultName;
+    let villageWardNo: string | undefined;
     const infoFiles = ['info.json', 'village.json', 'গ্রাম.json'];
     for (const infoFile of infoFiles) {
       const p = path.join(dirPath, infoFile);
       if (fs.existsSync(p)) {
         try {
           const info = JSON.parse(fs.readFileSync(p, 'utf8'));
+          if (info.wardNo) {
+            villageWardNo = String(info.wardNo).trim();
+          }
           if (info.name) {
             villageName = info.name;
             break;
@@ -252,6 +256,7 @@ function loadVillagesData() {
               ...v,
               gender: v.gender || 'পুরুষ',
               villageName,
+              ...(villageWardNo && !v.wardNo ? { wardNo: villageWardNo } : {}),
             }));
             break;
           }
@@ -273,6 +278,7 @@ function loadVillagesData() {
               ...v,
               gender: v.gender || 'মহিলা',
               villageName,
+              ...(villageWardNo && !v.wardNo ? { wardNo: villageWardNo } : {}),
             }));
             break;
           }

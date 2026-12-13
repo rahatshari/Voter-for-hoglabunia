@@ -1,4 +1,5 @@
 import { Voter } from '../types';
+import { getDefaultWardForVillage } from './villageWardMap';
 
 export function normalizeBengaliText(str: string | undefined | null): string {
   if (!str) return '';
@@ -106,9 +107,17 @@ export function isMigrated(voter: Voter): boolean {
 }
 
 export function prepareVoter(voter: Voter, villageFallback = ''): Voter {
-  if (voter._prepared) return voter;
-
   const villageName = voter.villageName || villageFallback;
+  const resolvedWardNo =
+    voter.wardNo || getDefaultWardForVillage(villageName, voter.voterId) || undefined;
+
+  if (voter._prepared) {
+    if (resolvedWardNo && voter.wardNo !== resolvedWardNo) {
+      return { ...voter, wardNo: resolvedWardNo };
+    }
+    return voter;
+  }
+
   const migrated = isMigrated(voter);
 
   const rawDisplayName = voter.name || (migrated ? 'মাইগ্রেট হয়েছে' : '');
@@ -124,6 +133,7 @@ export function prepareVoter(voter: Voter, villageFallback = ''): Voter {
   return {
     ...voter,
     villageName,
+    wardNo: resolvedWardNo,
     _isMigrated: migrated,
     _normName: normName,
     _normFather: normFather,

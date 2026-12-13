@@ -1,5 +1,6 @@
 import { CandidateProfile, SlipDesignStyle, Voter, VoterInfoFillMode } from '../types';
 import { normalizeBengaliText, convertToEnglishNumbers } from './bengaliUtils';
+import { resolveSlipConfigForVoter } from './villageWardMap';
 
 // Clean SVG Data URI builder for built-in election symbols
 function svgSymbolDataUri(svgContent: string): string {
@@ -751,9 +752,10 @@ function renderVoterDetailsBlockHTML(
 
 export function renderSlipCardByStyleHTML(
   voter: Voter,
-  config: CandidateProfile,
+  rawConfig: CandidateProfile,
   colorMode: 'color' | 'bw' = 'bw'
 ): string {
+  const config = resolveSlipConfigForVoter(voter, rawConfig);
   const style: SlipDesignStyle = config.designStyle || 'classic_voter_card';
   const fillMode: VoterInfoFillMode = config.voterInfoMode || 'auto';
   const candidateImg = resolveAssetUrl(config.candidatePhotoUrl || './candidate-ataur.jpg');
@@ -1028,26 +1030,27 @@ export async function printVoterSlips(
   if (isThermal) {
     const thermalSlipsHTML = voters
       .map((voter) => {
+        const vConfig = resolveSlipConfigForVoter(voter, config);
         return `
         <div class="thermal-ticket">
-          <div class="th-religious">${config.religiousHeader || 'বিসমিল্লাহির রাহমানির রাহিম'}</div>
-          <div class="th-election">${config.electionTitle || ''}</div>
-          ${config.constituencyText ? `<div class="th-subtitle">${config.constituencyText}</div>` : ''}
-          <div class="th-subtitle">${config.electionSubtitle || ''}</div>
+          <div class="th-religious">${vConfig.religiousHeader || 'বিসমিল্লাহির রাহমানির রাহিম'}</div>
+          <div class="th-election">${vConfig.electionTitle || ''}</div>
+          ${vConfig.constituencyText ? `<div class="th-subtitle">${vConfig.constituencyText}</div>` : ''}
+          <div class="th-subtitle">${vConfig.electionSubtitle || ''}</div>
           <div class="th-dashed">--------------------------------</div>
 
           <div class="th-candidate-box">
             <div class="th-cand-row">
               <div class="th-symbol-col">
                 <img src="${symbolImg}" alt="মার্কা" class="th-symbol-img" />
-                <div class="th-symbol-name">${config.symbolName}</div>
-                <div class="th-symbol-btn">${config.symbolCallout || 'ভোট দিন'}</div>
+                <div class="th-symbol-name">${vConfig.symbolName}</div>
+                <div class="th-symbol-btn">${vConfig.symbolCallout || 'ভোট দিন'}</div>
               </div>
 
               <div class="th-cand-center">
-                <div class="th-badge">${config.candidateBadge || 'পদপ্রার্থী'}</div>
-                <div class="th-candidate-name">${config.candidateName || config.name} ${config.candidateSuffix || 'কে'}</div>
-                <div class="th-post-title">${config.postTitle || ''}</div>
+                <div class="th-badge">${vConfig.candidateBadge || 'পদপ্রার্থী'}</div>
+                <div class="th-candidate-name">${vConfig.candidateName || vConfig.name} ${vConfig.candidateSuffix || 'কে'}</div>
+                <div class="th-post-title">${vConfig.postTitle || ''}</div>
               </div>
 
               <div class="th-photo-col">
@@ -1060,10 +1063,10 @@ export async function printVoterSlips(
           <div class="th-dashed">================================</div>
 
           <div class="th-center-box">
-            <div><b>ভোট কেন্দ্র:</b> ${config.pollingCenter}</div>
+            <div><b>ভোট কেন্দ্র:</b> ${vConfig.pollingCenter}</div>
             <div class="th-flex">
-              <div><b>এলাকা:</b> ${voter.villageName || config.voterArea}</div>
-              <div><b>ওয়ার্ড নং:</b> ${config.wardNo}</div>
+              <div><b>এলাকা:</b> ${voter.villageName || vConfig.voterArea}</div>
+              <div><b>ওয়ার্ড নং:</b> ${vConfig.wardNo}</div>
             </div>
           </div>
 

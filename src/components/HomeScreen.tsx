@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Voter } from '../types';
 import { convertToBengaliNumbers, isMigrated } from '../lib/bengaliUtils';
+import { getDefaultWardForVillage } from '../lib/villageWardMap';
 
 interface HomeScreenProps {
   userEmail: string | null;
@@ -187,6 +188,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 }
               });
 
+              const wardNo =
+                voters[0]?.wardNo || getDefaultWardForVillage(village, voters[0]?.voterId);
+
               return (
                 <button
                   key={village}
@@ -199,9 +203,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       🏡
                     </div>
                     <div className="min-w-0">
-                      <h3 className="font-extrabold text-sm sm:text-base text-slate-900 leading-tight truncate group-hover:text-indigo-600 transition">
-                        {village}
-                      </h3>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <h3 className="font-extrabold text-sm sm:text-base text-slate-900 leading-tight truncate group-hover:text-indigo-600 transition">
+                          {village}
+                        </h3>
+                        {wardNo && (
+                          <span className="shrink-0 text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded-md">
+                            ওয়ার্ড {wardNo}
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-center gap-2 mt-1.5 text-xs text-slate-500 font-medium flex-wrap">
                         <span className="flex items-center gap-0.5 text-blue-600 font-semibold">
                           <span>👨</span> {convertToBengaliNumbers(malesCount)}

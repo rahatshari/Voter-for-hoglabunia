@@ -25,6 +25,11 @@ import {
   DEFAULT_SLIP_FOOTER_TEXT,
 } from '../lib/voterSlipUtils';
 import {
+  getDefaultWardForVillage,
+  resolveSlipConfigForVoter,
+  resolveVoterWardNo,
+} from '../lib/villageWardMap';
+import {
   connectBluetoothPrinter,
   disconnectBluetoothPrinter,
   getConnectedPrinter,
@@ -200,7 +205,7 @@ async function drawThermalSlipToCanvas(
   ctx.fillText(`ভোট কেন্দ্র: ${config.pollingCenter || '-'}`, 12, 250);
   ctx.fillText(`এলাকা: ${voter.villageName || config.voterArea || '-'}`, 12, 270);
   ctx.textAlign = 'right';
-  ctx.fillText(`ওয়ার্ড নং: ${config.wardNo || '-'}`, width - 12, 270);
+  ctx.fillText(`ওয়ার্ড নং: ${resolveVoterWardNo(voter, config.wardNo)}`, width - 12, 270);
 
   ctx.textAlign = 'center';
   ctx.font = 'bold 12px monospace';
@@ -348,6 +353,20 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
       if (voter) {
         setVoterData(voter);
         if (voter.villageName) setSelectedVillage(voter.villageName);
+      } else {
+        const availableVillages = Object.keys(allVillages);
+        if (availableVillages.length > 0 && (!selectedVillage || !allVillages[selectedVillage])) {
+          const initialVillage = availableVillages.includes('পাঠামারা')
+            ? 'পাঠামারা'
+            : availableVillages[0];
+          setSelectedVillage(initialVillage);
+          const firstActive =
+            allVillages[initialVillage]?.find((v) => !v._isMigrated) ||
+            allVillages[initialVillage]?.[0];
+          if (firstActive) {
+            setVoterData(firstActive);
+          }
+        }
       }
       setSlipQueue(getSlipQueue());
       setCandidatesList(getAllCandidates());
@@ -356,7 +375,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
       setPageLayoutMode(prefs.pageLayoutMode);
       setColorMode(prefs.colorMode);
     }
-  }, [voter, isOpen]);
+  }, [voter, isOpen, allVillages]);
 
   useEffect(() => {
     const onQueueUpdate = () => setSlipQueue(getSlipQueue());
@@ -524,6 +543,26 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
           : (currentIndex - 1 + list.length) % list.length;
     }
     setVoterData(list[nextIndex]);
+  };
+
+  const handleSelectVillage = (nextVillage: string) => {
+    setSelectedVillage(nextVillage);
+    const list = allVillages[nextVillage] || [];
+    const defaultWard = getDefaultWardForVillage(nextVillage) || undefined;
+    if (list.length > 0) {
+      const firstActive = list.find((v) => !v._isMigrated) || list[0];
+      setVoterData({
+        ...firstActive,
+        villageName: firstActive.villageName || nextVillage,
+        wardNo: firstActive.wardNo || defaultWard,
+      });
+    } else {
+      setVoterData((prev) => ({
+        ...prev,
+        villageName: nextVillage,
+        ...(defaultWard ? { wardNo: defaultWard } : {}),
+      }));
+    }
   };
 
   const handleAddEntireFamilyToQueue = () => {
@@ -747,8 +786,10 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
 
   const isCurrentInQueue = isVoterInSlipQueue(voterData, slipQueue);
   const effectiveBatchVoters = slipQueue.length > 0 ? slipQueue : [voterData];
-  const currentStyle: SlipDesignStyle = candidate.designStyle || 'classic_voter_card';
-  const fillMode: VoterInfoFillMode = candidate.voterInfoMode || 'auto';
+  const resolvedCandidate = resolveSlipConfigForVoter(voterData, candidate);
+  const effectiveWardNo = resolvedCandidate.wardNo;
+  const currentStyle: SlipDesignStyle = resolvedCandidate.designStyle || 'classic_voter_card';
+  const fillMode: VoterInfoFillMode = resolvedCandidate.voterInfoMode || 'auto';
 
   // Helper to render voter info inside Normal Card live preview
   const renderLiveVoterBlock = () => {
@@ -784,7 +825,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
           <div className="flex items-baseline gap-1">
             <span>গ্রাম / ঠিকানা :</span>
             <span className="flex-1 border-b border-dotted border-slate-900 px-1">
-              {voterData.villageName || candidate.voterArea} (ওয়ার্ড: {candidate.wardNo})
+              {voterData.villageName || candidate.voterArea} (ওয়ার্ড: {effectiveWardNo})
             </span>
           </div>
         </div>
@@ -797,7 +838,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
       <div className="space-y-1 text-[11px] text-slate-950">
         <div className="flex items-center justify-between bg-slate-100 border border-slate-800 px-2 py-0.5 text-[10px] font-extrabold">
           <span>ক্রমিক নং: {voterData.serialNo || '-'}</span>
-          <span>ওয়ার্ড নং: {candidate.wardNo || '-'}</span>
+          <span>ওয়ার্ড নং: {effectiveWardNo}</span>
           <span>এলাকা: {voterData.villageName || candidate.voterArea || '-'}</span>
         </div>
         <div className={`text-xs font-black text-slate-950 ${rowBorder}`}>
@@ -931,7 +972,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
               {candidate.footerCenterText || DEFAULT_SLIP_FOOTER_TEXT}
             </div>
             <div className="col-span-4 px-2 py-1.5 text-right truncate">
-              {candidate.footerRightText || `ওয়ার্ড নং: ${candidate.wardNo}`}
+              {resolvedCandidate.footerRightText || `ওয়ার্ড নং: ${effectiveWardNo}`}
             </div>
           </div>
         </div>
@@ -989,7 +1030,9 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
             <div className="px-2 py-1 border-x border-white text-center truncate">
               {candidate.footerCenterText || DEFAULT_SLIP_FOOTER_TEXT}
             </div>
-            <div className="px-2 py-1 text-right truncate">{candidate.footerRightText}</div>
+            <div className="px-2 py-1 text-right truncate">
+              {resolvedCandidate.footerRightText || `ওয়ার্ড নং: ${effectiveWardNo}`}
+            </div>
           </div>
         </div>
       );
@@ -1037,7 +1080,9 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
           <div className="px-2 py-1 border-x border-white text-center truncate">
             {candidate.footerCenterText || DEFAULT_SLIP_FOOTER_TEXT}
           </div>
-          <div className="px-2 py-1 text-right truncate">{candidate.footerRightText}</div>
+          <div className="px-2 py-1 text-right truncate">
+            {resolvedCandidate.footerRightText || `ওয়ার্ড নং: ${effectiveWardNo}`}
+          </div>
         </div>
       </div>
     );
@@ -1107,7 +1152,7 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
           </div>
           <div className="flex justify-between">
             <span>এলাকা: {voterData.villageName || candidate.voterArea || '-'}</span>
-            <span>ওয়ার্ড নং: {candidate.wardNo || '-'}</span>
+            <span>ওয়ার্ড নং: {effectiveWardNo}</span>
           </div>
         </div>
 
@@ -1470,7 +1515,27 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
+              <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end flex-wrap">
+                {/* Village Selector (auto-switches default ward immediately) */}
+                {villageList.length > 0 && (
+                  <select
+                    aria-label="স্লিপের গ্রাম পরিবর্তন করুন"
+                    value={selectedVillage}
+                    onChange={(e) => handleSelectVillage(e.target.value)}
+                    className="bg-white px-2.5 py-1.5 rounded-xl border border-indigo-200 text-xs font-extrabold text-indigo-900 focus:outline-none focus:border-indigo-600 cursor-pointer max-w-[155px]"
+                  >
+                    {villageList.map((vName) => {
+                      const wNo = getDefaultWardForVillage(vName);
+                      return (
+                        <option key={vName} value={vName}>
+                          {vName}
+                          {wNo ? ` (ওয়ার্ড ${wNo})` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                )}
+
                 {/* Compact Voter Switcher */}
                 <div className="flex items-center gap-1 bg-white px-2 py-1 rounded-xl border border-slate-200 text-xs font-bold">
                   <button
@@ -1617,7 +1682,10 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
                         >
                           <button
                             type="button"
-                            onClick={() => setVoterData(item)}
+                            onClick={() => {
+                              setVoterData(item);
+                              if (item.villageName) setSelectedVillage(item.villageName);
+                            }}
                             className="hover:underline cursor-pointer"
                           >
                             {convertToBengaliNumbers(idx + 1)}. {item.name} (#{item.serialNo})
@@ -1892,11 +1960,43 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
                         <input
                           id="edit-voter-village"
                           type="text"
+                          list="slip-village-suggestions"
                           value={voterData.villageName || ''}
-                          onChange={(e) =>
-                            setVoterData({ ...voterData, villageName: e.target.value })
-                          }
+                          onChange={(e) => {
+                            const nextVillage = e.target.value;
+                            const autoWard = getDefaultWardForVillage(nextVillage);
+                            setVoterData({
+                              ...voterData,
+                              villageName: nextVillage,
+                              ...(autoWard ? { wardNo: autoWard } : {}),
+                            });
+                          }}
                           className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg focus:border-indigo-600 outline-none"
+                        />
+                        {villageList.length > 0 && (
+                          <datalist id="slip-village-suggestions">
+                            {villageList.map((vName) => (
+                              <option key={vName} value={vName} />
+                            ))}
+                          </datalist>
+                        )}
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="edit-voter-ward"
+                          className="block text-[11px] font-bold text-slate-600 mb-0.5"
+                        >
+                          ওয়ার্ড নং (গ্রাম অনুযায়ী অটো)
+                        </label>
+                        <input
+                          id="edit-voter-ward"
+                          type="text"
+                          value={voterData.wardNo ?? effectiveWardNo}
+                          onChange={(e) =>
+                            setVoterData({ ...voterData, wardNo: e.target.value })
+                          }
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg focus:border-indigo-600 outline-none font-bold"
                         />
                       </div>
 
@@ -2473,7 +2573,14 @@ export const VoterSlipModal: React.FC<VoterSlipModalProps> = ({
                     <input
                       type="text"
                       value={candidate.voterArea || ''}
-                      onChange={(e) => updateCandidateField({ voterArea: e.target.value })}
+                      onChange={(e) => {
+                        const nextArea = e.target.value;
+                        const autoWard = getDefaultWardForVillage(nextArea);
+                        updateCandidateField({
+                          voterArea: nextArea,
+                          ...(autoWard ? { wardNo: autoWard } : {}),
+                        });
+                      }}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg focus:border-indigo-600 outline-none"
                     />
                   </div>

@@ -179,3 +179,25 @@ test('getDefaultPrintPrefs and saveDefaultPrintPrefs persist default print page 
   assert.strictEqual(updated.pageLayoutMode, 'sheet6');
   assert.strictEqual(updated.colorMode, 'color');
 });
+
+test('renderSlipCardByStyleHTML automatically switches ward number when voter village changes', () => {
+  const defaults = resetDefaultCandidates();
+  const candTemplate = { ...defaults[2], wardNo: '০৭', voterArea: 'পাঠামারা' };
+
+  const chotoBaduraHtml = renderSlipCardByStyleHTML(
+    { serialNo: '০০১', name: 'রশিদ', villageName: 'ছোট বাদুরা', voterId: '০১০৯৮২৭৮৬৩৪৬' },
+    candTemplate,
+    'bw'
+  );
+  assert.ok(chotoBaduraHtml.includes('ওয়ার্ড নং:</b> ০৬'));
+  assert.ok(chotoBaduraHtml.includes('ওয়ার্ড নং: ০৬'));
+
+  const bodonibhangaHtml = renderSlipCardByStyleHTML(
+    { serialNo: '০০২', name: 'করিম', villageName: 'বদনীভাঙ্গা', voterId: '০১০৯৮৪০০০০০১' },
+    candTemplate,
+    'bw'
+  );
+  assert.ok(bodonibhangaHtml.includes('ওয়ার্ড নং:</b> ০৮'));
+  assert.ok(bodonibhangaHtml.includes('ওয়ার্ড নং: ০৮'));
+});
+

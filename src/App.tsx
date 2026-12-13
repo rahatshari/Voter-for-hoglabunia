@@ -3,6 +3,7 @@ import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { auth } from './lib/firebase';
 import { Voter, AppGlobalConfig, AppSearchFilters, AppSettings, SavedAppState } from './types';
 import { prepareVoter } from './lib/bengaliUtils';
+import { registerVillageWard } from './lib/villageWardMap';
 import { LoginScreen } from './components/LoginScreen';
 import { LoadingScreen } from './components/LoadingScreen';
 import { HomeScreen } from './components/HomeScreen';
@@ -266,6 +267,7 @@ export const App: React.FC = () => {
     for (const folder of villageFolders) {
       try {
         let vName = folder;
+        let vWardNo: string | undefined;
         if (folder === 'cotobadura') vName = 'ছোট বাদুরা';
         if (folder === 'pathamara') vName = 'পাঠামারা';
 
@@ -275,6 +277,10 @@ export const App: React.FC = () => {
           if (infoRes.ok && infoCt.includes('application/json')) {
             const info = await infoRes.json();
             if (info?.name) vName = info.name;
+            if (info?.wardNo) {
+              vWardNo = String(info.wardNo).trim();
+              registerVillageWard(vName, vWardNo);
+            }
           }
         } catch (e) {}
 
@@ -285,7 +291,14 @@ export const App: React.FC = () => {
           if (mRes.ok && mCt.includes('application/json')) {
             const males = await mRes.json();
             if (Array.isArray(males)) {
-              list.push(...males.map((v) => ({ ...v, gender: v.gender || 'পুরুষ', villageName: vName })));
+              list.push(
+                ...males.map((v) => ({
+                  ...v,
+                  gender: v.gender || 'পুরুষ',
+                  villageName: vName,
+                  wardNo: v.wardNo || vWardNo,
+                }))
+              );
             }
           }
         } catch (e) {}
@@ -296,7 +309,14 @@ export const App: React.FC = () => {
           if (fRes.ok && fCt.includes('application/json')) {
             const females = await fRes.json();
             if (Array.isArray(females)) {
-              list.push(...females.map((v) => ({ ...v, gender: v.gender || 'মহিলা', villageName: vName })));
+              list.push(
+                ...females.map((v) => ({
+                  ...v,
+                  gender: v.gender || 'মহিলা',
+                  villageName: vName,
+                  wardNo: v.wardNo || vWardNo,
+                }))
+              );
             }
           }
         } catch (e) {}

@@ -7,13 +7,31 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const portArgIndex = process.argv.indexOf('--port');
-const portFromArg = portArgIndex !== -1 ? Number(process.argv[portArgIndex + 1]) : null;
-// Container port 8080 is reserved for NGINX; always ensure app runs on port 3000
-const PORT = portFromArg || (process.env.PORT && process.env.PORT !== '8080' ? Number(process.env.PORT) : 3000);
+function getCliArg(name: string): string | null {
+  const eqPrefix = `${name}=`;
+  for (let i = 0; i < process.argv.length; i++) {
+    const arg = process.argv[i];
+    if (arg.startsWith(eqPrefix)) {
+      const val = arg.slice(eqPrefix.length).trim();
+      return val || null;
+    }
+    if (arg === name) {
+      const next = process.argv[i + 1];
+      if (next && !next.startsWith('-')) {
+        return next.trim();
+      }
+      return null;
+    }
+  }
+  return null;
+}
 
-const hostArgIndex = process.argv.indexOf('--host');
-const HOST = hostArgIndex !== -1 ? process.argv[hostArgIndex + 1] : '0.0.0.0';
+const portFromArg = Number(getCliArg('--port') || 0) || null;
+// Container port 8080 is reserved for NGINX; always ensure app runs on port 3000
+const PORT =
+  portFromArg || (process.env.PORT && process.env.PORT !== '8080' ? Number(process.env.PORT) : 3000);
+
+const HOST = getCliArg('--host') || '0.0.0.0';
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -1200,7 +1218,22 @@ async function start() {
     // Development mode: Vite middleware
     const { createServer } = await import('vite');
     const vite = await createServer({
-      server: { middlewareMode: true, hmr: false },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: {
+          ignored: [
+            '**/android/**',
+            '**/docs/**',
+            '**/dist/**',
+            '**/villages/**',
+            '**/public/villages/**',
+            '**/public/assets/aistudio/**',
+            '**/.playwright-cli/**',
+          ],
+        },
+      },
       appType: 'custom',
     });
     app.use(vite.middlewares);
@@ -1228,7 +1261,11 @@ async function start() {
 
   server.on('error', (err: any) => {
     console.error('Express server listen error:', err);
+    process.exit(1);
   });
 }
 
-start();
+start().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

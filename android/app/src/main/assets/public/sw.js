@@ -1,4 +1,4 @@
-const CACHE_NAME = 'union-voter-cache-v8';
+const CACHE_NAME = 'union-voter-cache-v9';
 
 const CORE_PRECACHE_URLS = [
   './',

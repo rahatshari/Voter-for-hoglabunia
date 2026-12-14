@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Voter, AppSearchFilters, AppSettings } from '../types';
 import {
-  normalizeBengaliText,
   convertToEnglishNumbers,
   convertToBengaliNumbers,
   formatDobInput,
@@ -13,8 +12,8 @@ import {
   toggleVoterInSlipQueue,
   clearSlipQueue,
   isVoterInSlipQueue,
-  addToSlipQueue,
 } from '../lib/voterSlipUtils';
+import { prepareBengaliQuery, matchVoterField } from '../lib/bengaliSearch';
 import { VoterCard } from './VoterCard';
 
 interface SearchScreenProps {
@@ -59,6 +58,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     }
   );
 
+  const [smartSearch, setSmartSearch] = useState(true);
   const [slipQueue, setSlipQueue] = useState<Voter[]>(() => getSlipQueue());
   const [renderedCount, setRenderedCount] = useState(RENDER_BATCH_SIZE);
   const observerRef = useRef<HTMLDivElement | null>(null);
@@ -126,73 +126,110 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       .sort();
   }, [professionStats]);
 
-  // Filtered voters calculation
-  const filteredVoters = useMemo(() => {
+  // Filtered voters calculation with phonetic + fuzzy Bengali smart search & ranking
+  const searchOutcome = useMemo(() => {
     const qSerial = convertToEnglishNumbers(search.serial.trim());
-    const qName = normalizeBengaliText(search.name.trim().toLowerCase());
-    const qFather = normalizeBengaliText(search.father.trim().toLowerCase());
-    const qMother = normalizeBengaliText(search.mother.trim().toLowerCase());
+    const pqName = prepareBengaliQuery(search.name);
+    const pqFather = prepareBengaliQuery(search.father);
+    const pqMother = prepareBengaliQuery(search.mother);
     const qDob = convertToEnglishNumbers(search.dob.trim());
     const qProf = search.profession.trim();
     const qGender = search.gender.trim();
 
-    const isSearchEmpty = !qSerial && !qName && !qFather && !qMother && !qDob && !qProf && !qGender;
+    const hasNameQuery = Boolean(pqName.rawNorm || pqFather.rawNorm || pqMother.rawNorm);
+    const isEmpty = !qSerial && !hasNameQuery && !qDob && !qProf && !qGender;
 
-    if (isSearchEmpty) {
+    if (isEmpty) {
       if (settings.migrated) {
-        return voters.filter((v) =>
+        const list = voters.filter((v) =>
           v._isMigrated !== undefined ? v._isMigrated : isMigrated(v)
         );
+        return { voters: list, exactCount: list.length, smartCount: 0 };
       }
       if (settings.fullList) {
-        return voters.filter((v) =>
+        const list = voters.filter((v) =>
           v._isMigrated !== undefined ? !v._isMigrated : !isMigrated(v)
         );
+        return { voters: list, exactCount: list.length, smartCount: 0 };
       }
-      return [];
+      return { voters: [] as Voter[], exactCount: 0, smartCount: 0 };
     }
 
-    return voters.filter((voter) => {
+    const scored: { voter: Voter; score: number; isSmart: boolean; idx: number }[] = [];
+    let exactCount = 0;
+    let smartCount = 0;
+
+    for (let i = 0; i < voters.length; i++) {
+      const voter = voters[i];
       const vMig = voter._isMigrated !== undefined ? voter._isMigrated : isMigrated(voter);
 
-      if (settings.migrated && !vMig) return false;
-      if (!settings.migrated && vMig) return false;
+      if (settings.migrated && !vMig) continue;
+      if (!settings.migrated && vMig) continue;
 
       if (qSerial) {
         const vSerial = voter._normSerial ?? convertToEnglishNumbers(voter.serialNo || '');
-        if (!vSerial.includes(qSerial)) return false;
-      }
-      if (qName) {
-        const rawSearchText = (voter.name || '').toLowerCase();
-        const vName = voter._normName ?? normalizeBengaliText(rawSearchText);
-        if (!vName.includes(qName)) return false;
-      }
-      if (qFather) {
-        const vFather =
-          voter._normFather ?? normalizeBengaliText((voter.fatherName || '').toLowerCase());
-        if (!vFather.includes(qFather)) return false;
-      }
-      if (qMother) {
-        const vMother =
-          voter._normMother ?? normalizeBengaliText((voter.motherName || '').toLowerCase());
-        if (!vMother.includes(qMother)) return false;
+        if (!vSerial.includes(qSerial)) continue;
       }
       if (qDob) {
         const vDob = voter._normDob ?? convertToEnglishNumbers(voter.dob || '');
-        if (!vDob.includes(qDob)) return false;
+        if (!vDob.includes(qDob)) continue;
       }
       if (qProf) {
         const vProf = (voter._profession || voter.profession || '').trim();
-        if (vProf !== qProf) return false;
+        if (vProf !== qProf) continue;
       }
       if (qGender) {
         const vGender = (voter._gender || voter.gender || '').trim();
-        if (vGender !== qGender) return false;
+        if (vGender !== qGender) continue;
       }
 
-      return true;
-    });
-  }, [voters, search, settings]);
+      let scoreSum = 0;
+      let usedSmart = false;
+
+      if (pqName.rawNorm) {
+        const m = matchVoterField(voter, 'name', pqName, smartSearch);
+        if (!m.matched) continue;
+        scoreSum += m.score * 2;
+        if (m.matchType !== 'exact') usedSmart = true;
+      }
+      if (pqFather.rawNorm) {
+        const m = matchVoterField(voter, 'father', pqFather, smartSearch);
+        if (!m.matched) continue;
+        scoreSum += m.score;
+        if (m.matchType !== 'exact') usedSmart = true;
+      }
+      if (pqMother.rawNorm) {
+        const m = matchVoterField(voter, 'mother', pqMother, smartSearch);
+        if (!m.matched) continue;
+        scoreSum += m.score;
+        if (m.matchType !== 'exact') usedSmart = true;
+      }
+
+      if (usedSmart) {
+        smartCount++;
+      } else {
+        exactCount++;
+      }
+      scored.push({ voter, score: scoreSum, isSmart: usedSmart, idx: i });
+    }
+
+    // Rank exact matches first, then phonetic matches, then fuzzy typo matches (preserving list order on ties)
+    if (hasNameQuery && smartSearch && scored.length > 1) {
+      scored.sort((a, b) => {
+        if (a.isSmart !== b.isSmart) return a.isSmart ? 1 : -1;
+        if (b.score !== a.score) return b.score - a.score;
+        return a.idx - b.idx;
+      });
+    }
+
+    return {
+      voters: scored.map((s) => s.voter),
+      exactCount,
+      smartCount,
+    };
+  }, [voters, search, settings, smartSearch]);
+
+  const filteredVoters = searchOutcome.voters;
 
   // Reset rendered count when filtered list changes
   useEffect(() => {
@@ -349,12 +386,13 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   };
 
   const isSearchEmpty =
-    !search.name &&
-    !search.father &&
-    !search.mother &&
-    !search.dob &&
-    !search.profession &&
-    !search.gender;
+    !search.serial.trim() &&
+    !search.name.trim() &&
+    !search.father.trim() &&
+    !search.mother.trim() &&
+    !search.dob.trim() &&
+    !search.profession.trim() &&
+    !search.gender.trim();
 
   return (
     <div className="soft-card p-3.5 sm:p-6 pb-24 relative space-y-4">
@@ -491,13 +529,15 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           type="text"
           value={search.name}
           onChange={(e) => setSearch({ ...search, name: e.target.value })}
-          placeholder="🔍 নাম..."
+          aria-label="ভোটারের নাম"
+          placeholder="🔍 নাম (যেমন: কাউসার / কওছার)..."
           className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-100"
         />
         <input
           type="text"
           value={search.father}
           onChange={(e) => setSearch({ ...search, father: e.target.value })}
+          aria-label="পিতার নাম"
           placeholder="👤 পিতার নাম..."
           className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-100"
         />
@@ -505,6 +545,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           type="text"
           value={search.mother}
           onChange={(e) => setSearch({ ...search, mother: e.target.value })}
+          aria-label="মাতার নাম"
           placeholder="👩 মাতার নাম..."
           className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-100"
         />
@@ -512,6 +553,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           type="text"
           value={search.dob}
           onChange={handleDobChange}
+          aria-label="জন্ম তারিখ"
           placeholder="📅 জন্ম তারিখ (যেমন: ২৩/০২/২০০১)"
           className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-100"
         />
@@ -546,10 +588,10 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
         )}
       </div>
 
-      {/* Action Row: Count and Clear Button */}
-      <div className="flex justify-between items-center mb-3 gap-2 flex-wrap">
+      {/* Action Row: Count, Smart Spelling Toggle, and Clear Button */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-3 gap-2">
         <div
-          className={`text-xs font-bold px-3 py-2 rounded-lg flex-1 border ${
+          className={`text-xs font-bold px-3 py-2 rounded-lg w-full sm:w-auto sm:flex-1 border ${
             isSearchEmpty && !settings.fullList && !settings.migrated
               ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
               : filteredVoters.length > 0
@@ -558,35 +600,43 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           }`}
         >
           {isSearchEmpty && !settings.fullList && !settings.migrated
-            ? '✨ অনুসন্ধান করতে ওপরের বক্সে তথ্য দিন অথবা অপশন বাছাই করুন'
+            ? '✨ অনুসন্ধান করতে ওপরের বক্সে তথ্য দিন (বানানের হালকা অমিল থাকলেও পাওয়া যাবে)'
             : filteredVoters.length > 0
-            ? `✅ পাওয়া গেছে: ${convertToBengaliNumbers(filteredVoters.length)} জন`
+            ? searchOutcome.smartCount > 0
+              ? searchOutcome.exactCount > 0
+                ? `✅ পাওয়া গেছে: ${convertToBengaliNumbers(filteredVoters.length)} জন (সরাসরি ${convertToBengaliNumbers(
+                    searchOutcome.exactCount
+                  )}, কাছাকাছি বানান ${convertToBengaliNumbers(searchOutcome.smartCount)})`
+                : `✅ পাওয়া গেছে: ${convertToBengaliNumbers(
+                    filteredVoters.length
+                  )} জন (কাছাকাছি বানানে মিলেছে)`
+              : `✅ পাওয়া গেছে: ${convertToBengaliNumbers(filteredVoters.length)} জন`
             : 'কোনো ভোটার পাওয়া যায়নি ❌'}
         </div>
 
-        {filteredVoters.length > 0 && filteredVoters.length <= 20 && (
+        <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
           <button
             type="button"
-            onClick={() => {
-              const updated = addToSlipQueue(filteredVoters);
-              setSlipQueue(updated);
-              showToast(
-                `👨‍👩‍👧‍👦 ${convertToBengaliNumbers(filteredVoters.length)} জন ভোটার একসাথে প্রিন্ট লিস্টে যুক্ত হয়েছে!`
-              );
-            }}
-            className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-xs font-bold cursor-pointer transition"
+            aria-pressed={smartSearch}
+            onClick={() => setSmartSearch((prev) => !prev)}
+            title="উচ্চারণ ও বানানের হালকা অমিল (যেমন স/ছ, উ/ও, ি/ী) থাকলেও ভোটার খুঁজে বের করবে"
+            className={`px-3 py-2 rounded-lg text-xs font-bold border cursor-pointer transition flex-1 sm:flex-none text-center ${
+              smartSearch
+                ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs hover:bg-indigo-700'
+                : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
+            }`}
           >
-            👨‍👩‍👧‍👦 সবাইকে একসাথে প্রিন্টে নিন
+            {smartSearch ? '✨ স্মার্ট বানান: চালু' : 'স্মার্ট বানান: বন্ধ'}
           </button>
-        )}
 
-        <button
-          type="button"
-          onClick={handleClear}
-          className="px-3.5 py-2 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-lg text-xs font-bold cursor-pointer transition"
-        >
-          মুছে ফেলুন
-        </button>
+          <button
+            type="button"
+            onClick={handleClear}
+            className="px-3.5 py-2 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-lg text-xs font-bold cursor-pointer transition shrink-0"
+          >
+            মুছে ফেলুন
+          </button>
+        </div>
       </div>
 
       {/* Multi-Voter / Family Collector Banner */}

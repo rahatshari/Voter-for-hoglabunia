@@ -1,5 +1,6 @@
 import { CandidateProfile, SlipDesignStyle, Voter, VoterInfoFillMode } from '../types';
 import { normalizeBengaliText, convertToEnglishNumbers } from './bengaliUtils';
+import { prepareBengaliQuery, matchVoterField } from './bengaliSearch';
 import { resolveSlipConfigForVoter } from './villageWardMap';
 
 // Clean SVG Data URI builder for built-in election symbols
@@ -636,32 +637,51 @@ export function findFamilyMembers(target: Voter, allVoters: Voter[]): Voter[] {
 
 /**
  * Search voters across pool by query (Name, Father, Mother, Serial, Voter ID)
+ * with Bengali phonetic & fuzzy spelling tolerance, ranked with exact matches first.
  */
 export function searchVotersForSlipQueue(query: string, pool: Voter[], limit = 30): Voter[] {
   const q = query.trim();
   if (!q) return [];
 
-  const qNorm = normalizeBengaliText(q.toLowerCase());
   const qEng = convertToEnglishNumbers(q);
+  const hasDigits = /\d/.test(qEng);
+  const pq = prepareBengaliQuery(q);
 
-  const results: Voter[] = [];
-  for (const v of pool) {
+  const scored: { voter: Voter; score: number; idx: number }[] = [];
+  for (let i = 0; i < pool.length; i++) {
+    const v = pool[i];
     if (v._isMigrated) continue;
-    const serial = v._normSerial ?? convertToEnglishNumbers(v.serialNo || '');
-    const voterId = convertToEnglishNumbers(v.voterId || '');
-    const name = v._normName ?? normalizeBengaliText((v.name || '').toLowerCase());
-    const father = v._normFather ?? normalizeBengaliText((v.fatherName || '').toLowerCase());
-    const mother = v._normMother ?? normalizeBengaliText((v.motherName || '').toLowerCase());
 
-    if (
-      (qEng && (serial === qEng || serial.includes(qEng) || voterId.includes(qEng))) ||
-      (qNorm && (name.includes(qNorm) || father.includes(qNorm) || mother.includes(qNorm)))
-    ) {
-      results.push(v);
-      if (results.length >= limit) break;
+    let bestScore = 0;
+
+    if (hasDigits) {
+      const serial = v._normSerial ?? convertToEnglishNumbers(v.serialNo || '');
+      const voterId = convertToEnglishNumbers(v.voterId || '');
+      if (serial === qEng) {
+        bestScore = 120;
+      } else if (serial.includes(qEng) || voterId.includes(qEng)) {
+        bestScore = 105;
+      }
+    }
+
+    if (bestScore < 100 && pq.rawNorm) {
+      const mName = matchVoterField(v, 'name', pq, true);
+      if (mName.matched) bestScore = Math.max(bestScore, mName.score + 5);
+
+      const mFather = matchVoterField(v, 'father', pq, true);
+      if (mFather.matched) bestScore = Math.max(bestScore, mFather.score);
+
+      const mMother = matchVoterField(v, 'mother', pq, true);
+      if (mMother.matched) bestScore = Math.max(bestScore, mMother.score - 2);
+    }
+
+    if (bestScore > 0) {
+      scored.push({ voter: v, score: bestScore, idx: i });
     }
   }
-  return results;
+
+  scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx));
+  return scored.slice(0, limit).map((item) => item.voter);
 }
 
 // ============================================================================

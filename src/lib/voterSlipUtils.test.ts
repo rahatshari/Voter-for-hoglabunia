@@ -99,13 +99,46 @@ test('findFamilyMembers discovers scattered family members by father, mother, or
   assert.ok(!ids.includes('2001'));
 });
 
-test('searchVotersForSlipQueue finds voters by serial, name, or father name', () => {
+test('searchVotersForSlipQueue finds voters by serial, name, father name, and phonetic spelling variants', () => {
   const bySerial = searchVotersForSlipQueue('২৮৯', sampleFamilyVoters);
   assert.strictEqual(bySerial.length, 1);
   assert.strictEqual(bySerial[0].voterId, '1003');
 
   const byFather = searchVotersForSlipQueue('করিম হাওলাদার', sampleFamilyVoters);
   assert.ok(byFather.length >= 3);
+
+  const kawsarPool: Voter[] = [
+    ...sampleFamilyVoters,
+    {
+      serialNo: '৬০১',
+      name: 'মোঃ কাওসার শেখ',
+      fatherName: 'আঃ ছালাম শেখ',
+      motherName: 'ফাতেমা বেগম',
+      voterId: '3001',
+      villageName: 'পাঠামারা',
+      gender: 'পুরুষ',
+    },
+    {
+      serialNo: '৬০২',
+      name: 'কওছার হাওলাদার',
+      fatherName: 'আব্দুল মজিদ',
+      motherName: 'রহিমা বেগম',
+      voterId: '3002',
+      villageName: 'পাঠামারা',
+      gender: 'পুরুষ',
+    },
+  ];
+
+  const smartMatches = searchVotersForSlipQueue('কওছার', kawsarPool);
+  assert.strictEqual(smartMatches.length, 2);
+  // Exact match must appear first, followed by phonetic match
+  assert.strictEqual(smartMatches[0].voterId, '3002');
+  assert.strictEqual(smartMatches[1].voterId, '3001');
+
+  // Phonetic father search: সালাম finds ছালাম
+  const fatherSmart = searchVotersForSlipQueue('সালাম সেখ', kawsarPool);
+  assert.strictEqual(fatherSmart.length, 1);
+  assert.strictEqual(fatherSmart[0].voterId, '3001');
 });
 
 test('Voter Card Studio provides 6 ready-made templates including Mirsharai Upazila Horse Card and supports custom creation', () => {

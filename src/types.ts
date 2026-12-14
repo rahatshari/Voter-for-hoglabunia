@@ -17,6 +17,12 @@ export interface Voter {
   _normName?: string;
   _normFather?: string;
   _normMother?: string;
+  _phonName?: string;
+  _phonFather?: string;
+  _phonMother?: string;
+  _phonNameTokens?: string[];
+  _phonFatherTokens?: string[];
+  _phonMotherTokens?: string[];
   _normDob?: string;
   _normSerial?: string;
   _age?: string;

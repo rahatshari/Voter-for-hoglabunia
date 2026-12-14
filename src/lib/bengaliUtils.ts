@@ -1,5 +1,6 @@
 import { Voter } from '../types';
 import { getDefaultWardForVillage } from './villageWardMap';
+import { toBengaliPhoneticText } from './bengaliSearch';
 
 export function normalizeBengaliText(str: string | undefined | null): string {
   if (!str) return '';
@@ -112,10 +113,24 @@ export function prepareVoter(voter: Voter, villageFallback = ''): Voter {
     voter.wardNo || getDefaultWardForVillage(villageName, voter.voterId) || undefined;
 
   if (voter._prepared) {
-    if (resolvedWardNo && voter.wardNo !== resolvedWardNo) {
-      return { ...voter, wardNo: resolvedWardNo };
+    const needsWard = Boolean(resolvedWardNo && voter.wardNo !== resolvedWardNo);
+    const needsPhon = voter._phonName === undefined;
+    if (!needsWard && !needsPhon) {
+      return voter;
     }
-    return voter;
+    const phonName = voter._phonName ?? toBengaliPhoneticText(voter._normName || voter.name || '');
+    const phonFather = voter._phonFather ?? toBengaliPhoneticText(voter._normFather || voter.fatherName || '');
+    const phonMother = voter._phonMother ?? toBengaliPhoneticText(voter._normMother || voter.motherName || '');
+    return {
+      ...voter,
+      ...(needsWard ? { wardNo: resolvedWardNo } : {}),
+      _phonName: phonName,
+      _phonFather: phonFather,
+      _phonMother: phonMother,
+      _phonNameTokens: phonName ? phonName.split(' ') : [],
+      _phonFatherTokens: phonFather ? phonFather.split(' ') : [],
+      _phonMotherTokens: phonMother ? phonMother.split(' ') : [],
+    };
   }
 
   const migrated = isMigrated(voter);
@@ -124,6 +139,9 @@ export function prepareVoter(voter: Voter, villageFallback = ''): Voter {
   const normName = normalizeBengaliText(rawDisplayName.toLowerCase());
   const normFather = normalizeBengaliText((voter.fatherName || '').toLowerCase());
   const normMother = normalizeBengaliText((voter.motherName || '').toLowerCase());
+  const phonName = toBengaliPhoneticText(normName);
+  const phonFather = toBengaliPhoneticText(normFather);
+  const phonMother = toBengaliPhoneticText(normMother);
   const normDob = convertToEnglishNumbers(voter.dob || '');
   const normSerial = convertToEnglishNumbers(voter.serialNo || '');
   const age = calculateAge(voter.dob);
@@ -138,6 +156,12 @@ export function prepareVoter(voter: Voter, villageFallback = ''): Voter {
     _normName: normName,
     _normFather: normFather,
     _normMother: normMother,
+    _phonName: phonName,
+    _phonFather: phonFather,
+    _phonMother: phonMother,
+    _phonNameTokens: phonName ? phonName.split(' ') : [],
+    _phonFatherTokens: phonFather ? phonFather.split(' ') : [],
+    _phonMotherTokens: phonMother ? phonMother.split(' ') : [],
     _normDob: normDob,
     _normSerial: normSerial,
     _age: age,
